@@ -73,7 +73,8 @@ page; any other key closes it. The library has a small line at the bottom as a r
 
 Settings has a **Touch screen** switch, saved across restarts. **Alt + T** switches it from any
 screen (a short *Touch on* / *Touch off* message confirms it), so touch can always be switched back
-on from the keyboard. While touch is off, *Calibrate touch* is hidden.
+on from the keyboard. While touch is off, the touch chip is held in reset (it stops scanning) and
+*Calibrate touch* is hidden.
 
 ## Build order
 

@@ -62,6 +62,9 @@ char symbolFor(char c);
 // Drops pending key events and releases the keyboard's INT line (GPIO 15),
 // which goes low on the next key press: used to wake from sleep.
 void clearKeyboard();
+// Touch off: the touch chip is held in reset (it stops scanning); on: it is
+// started again (~0.1 s).
+void setTouchPower(bool on);
 // Returns true and fills x/y when a finger is down.
 bool pollTouch(uint16_t &x, uint16_t &y);
 

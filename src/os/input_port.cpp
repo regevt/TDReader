@@ -285,6 +285,7 @@ void begin() {
 
 void enableTouch(bool on) {
     if (touchIndev) lv_indev_enable(touchIndev, on);
+    hw::setTouchPower(on);  // off: the chip itself sleeps (held in reset)
 }
 
 void setTouchOffset(int dx, int dy) {

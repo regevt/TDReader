@@ -10,7 +10,8 @@ namespace os::input {
 void begin();
 
 
-// Touch on or off (the Settings switch); off, the touch chip isn't read.
+// Touch on or off (the Settings switch); off, the touch chip is held in
+// reset, so it neither scans nor is read.
 void enableTouch(bool on);
 
 // Touch calibration: offset added to every touch point (saved).

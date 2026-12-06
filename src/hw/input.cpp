@@ -213,12 +213,29 @@ bool beginTouch() {
     return touchOk;
 }
 
+static bool touchAsleep = false;
+
+void setTouchPower(bool on) {
+    if (!touchOk || on == !touchAsleep) return;
+    if (!on) {
+        detachInterrupt(digitalPinToInterrupt(PIN_TOUCH_INT));
+        pinMode(PIN_TOUCH_RST, OUTPUT);
+        digitalWrite(PIN_TOUCH_RST, LOW);  // held in reset: no scanning
+        touchAsleep = true;
+        return;
+    }
+    touch.begin(Wire, PIN_TOUCH_RST, PIN_TOUCH_INT, I2C_ADDR_TOUCH);  // reset, boot, reporting mode
+    touchIrq = false;
+    attachInterrupt(digitalPinToInterrupt(PIN_TOUCH_INT), onTouchIrq, FALLING);
+    touchAsleep = false;
+}
+
 bool pollTouch(uint16_t &x, uint16_t &y) {
     // The INT line only signals the start of a touch: read on it, then keep
     // reading while the finger is down (and a moment after) so movement and
     // scrolling still work. Otherwise the bus stays quiet, apart from a check
     // once a second in case an edge was missed.
-    if (!touchOk) return false;
+    if (!touchOk || touchAsleep) return false;
     static bool down = false;
     static uint32_t lastRead = 0, lastDown = 0;
     const uint32_t now = millis();
