@@ -12,13 +12,15 @@ one hand.
 | **Enter** | OK, select, toggle. Does nothing while reading. |
 | **Sym + Enter** | Save and leave, where Enter itself is needed (the note editor, where Enter is a new line). |
 | **Sym + Backspace** | Cancel, back, close. Means *No* in a dialog. |
-| **Hold Sym** (about 0.6 s) | Keyboard light on / off. |
+| **Hold Sym** (2 s) | Keyboard light on / off. |
 | **Shift + Shift** (both held) | Cheat sheet, on any screen. |
 
 - Space and Backspace wrap around at the ends of a list and repeat while held.
-- Shift, Sym and Alt are sticky: press one, then the key. Pressing it again cancels it.
+- Shift and Sym are sticky: press one, then the key. Pressing it again cancels it.
   Sym acts when it is released, so holding it for the light never leaves Sym on.
-- Alt + E / S / F / X are arrow keys.
+- **Alt** turns arrow mode on and off: E / S / F / X are the arrow keys (up, left, right, down) until
+  Alt is pressed again or a letter is typed. Space, Backspace and Enter keep it on, so in a note you
+  can move, delete and add lines without leaving it.
 - Shift + Space just types a space (it used to toggle the light).
 
 ## Letter shortcuts
@@ -55,8 +57,8 @@ picks one and Sym + Backspace closes it unchanged.
 
 - The selected item always has a thick black frame. (Not inverted: e-paper's quick refresh leaves a
   large black area gray, with a ghost where it was.) Long lists turn a page to keep it in view.
-- While a modifier is waiting for its key, a small **SYM**, **SHIFT** or **ALT** badge sits in the
-  bottom-right corner.
+- While a modifier is waiting for its key, a small **SYM** or **SHIFT** badge sits in the
+  bottom-right corner; **ARROWS** while arrow mode is on.
 - Every press of a modifier gives one short blink of the keyboard light: a flash if the light is
   off, a dip if it is on. It never changes whether the light is on.
 

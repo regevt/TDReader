@@ -32,12 +32,14 @@ static const char kSymbols[KB_ROWS][KB_COLS] = {
     {0, 0, 0, 0, 0, kShift, '0', ' ', kSym, kShift},
 };
 
-// Modifiers are sticky: press one, then the key. Pressing it again cancels.
+// Shift and Sym are sticky for one key: press one, then the key. Pressing
+// it again cancels. Alt is a mode: E/S/F/X are arrows until Alt is pressed
+// again or a letter is typed (Space, Backspace and Enter keep it on).
 static uint8_t modifiers = 0;  // bit 0 Shift, 1 Sym, 2 Alt
 static uint8_t shiftsHeld = 0;  // Shift keys physically down (there are two)
 // Sym acts on release: a long hold is the keyboard light instead, and a key
 // pressed while Sym is down gets Sym (and Sym isn't left on afterwards).
-constexpr uint32_t kSymHoldMs = 600;
+constexpr uint32_t kSymHoldMs = 2000;
 static bool symDown = false, symUsed = false;
 static uint32_t symDownAt = 0;
 static int heldKey = -1;  // the last non-modifier key, while it is down
@@ -70,21 +72,41 @@ bool beginKeyboard() {
     return true;
 }
 
-char pollKeyboard(Print &out) {
-    if (!keypadOk) return 0;
-    if (symDown && !symUsed && millis() - symDownAt >= kSymHoldMs) {  // fires while Sym is still held
-        symUsed = true;
-        return kKeyLight;
-    }
+// Key events (TCA8418 format) waiting to be handled.
+constexpr uint8_t kRingSize = 64;
+static uint8_t ring[kRingSize];
+static uint8_t ringHead = 0, ringTail = 0;
+
+void serviceKeyboard() {
+    if (!keypadOk) return;
     // Interrupt driven: the TCA8418 pulls INT (GPIO 15) low while events wait
     // in its FIFO, so the bus is only used when a key changed. A check once a
     // second regardless is a safety net (costs one read).
     static uint32_t lastCheck = 0;
-    if (digitalRead(PIN_KB_INT) == HIGH && millis() - lastCheck < 1000) return 0;
+    if (digitalRead(PIN_KB_INT) == HIGH && millis() - lastCheck < 1000) return;
     lastCheck = millis();
-    char pressed = 0;
     while (keypad.available() > 0) {
-        uint8_t ev = keypad.getEvent();
+        const uint8_t ev = keypad.getEvent();
+        const uint8_t next = (ringHead + 1) % kRingSize;
+        if (next != ringTail) {  // full: drop (64 events is a lot of typing)
+            ring[ringHead] = ev;
+            ringHead = next;
+        }
+    }
+    keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);  // release INT (every cause, so it can't stay low)
+}
+
+char pollKeyboard(Print &out) {
+    if (!keypadOk) return 0;
+    serviceKeyboard();  // first: a release still waiting in the chip is not a hold
+    if (ringHead == ringTail && symDown && !symUsed && millis() - symDownAt >= kSymHoldMs) {
+        symUsed = true;  // fires while Sym is still held
+        return kKeyLight;
+    }
+    char pressed = 0;
+    while (!pressed && ringHead != ringTail) {  // one key per call: the rest stay buffered
+        const uint8_t ev = ring[ringTail];
+        ringTail = (ringTail + 1) % kRingSize;
         bool down = ev & 0x80;
         uint8_t key = (ev & 0x7F);  // 1-based key number from the TCA8418
         if (key < 1 || key > KB_ROWS * KB_COLS) continue;
@@ -131,9 +153,12 @@ char pollKeyboard(Print &out) {
         heldKey = idx;
         const bool sym = (modifiers & 2) || symDown;
         if (symDown) symUsed = true;
-        char c;
+        char c = 0;
         if (modifiers & 4) {
             c = altKey(base);
+            if (!c && base != ' ' && base != kKeyBackspace && base != kKeyEnter) modifiers &= ~4;  // typing again
+        }
+        if (c) {
         } else if (sym) {
             c = base == kKeyEnter ? kKeySave : base == kKeyBackspace ? kKeyCancel : kSymbols[row][col];
         } else if (modifiers & 1) {
@@ -142,14 +167,15 @@ char pollKeyboard(Print &out) {
             c = base;
         }
         if (c == kMic) c = kKeyMic;
-        modifiers = 0;
+        modifiers &= 4;  // Shift and Sym last one key; Alt stays
         pressed = c ? c : kKeyOther;
     }
-    keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);  // release INT (every cause, so it can't stay low)
     return pressed;
 }
 
 bool keyHeld() { return heldKey >= 0; }
+
+bool keysPending() { return ringHead != ringTail; }
 
 uint8_t keyboardModifiers() { return modifiers; }
 
@@ -169,6 +195,7 @@ void clearKeyboard() {
     shiftsHeld = 0;
     symDown = false;
     heldKey = -1;
+    ringHead = ringTail = 0;
     if (!keypadOk) return;
     keypad.flush();
     keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);

@@ -1,6 +1,6 @@
 // TDReader: an e-book reader (LVGL) on the T-Deck Pro's e-paper display.
 // At boot the hardware is set up and the Reader's library appears. The
-// display runs at the factory +/-15 V only (see epd::setConfig).
+// display uses GxEPD2 with the panel's factory waveforms (os/display_port).
 // BOOT button: tap = sleep, hold 1.5 s = power menu.
 //
 // Serial commands, with ARDUINO_USB_CDC_ON_BOOT=1 (115200 baud, end with Enter):
@@ -12,31 +12,12 @@
 //   power              charger registers, fuel gauge, CPU speed, average use
 //   sleep              lock now
 //   touchcal <dx> <dy> touch offset in pixels
-// Display (for tuning the driver; not needed to use the reader):
-//   cfg                show the fast-refresh settings
-//   clear / deepclear  full refresh to white (~1 s / ~3 s), removes ghosting
-//   hz <5..200>        controller frame rate
-//   drive <1..63>      drive frames for changing pixels
-//   settle <1..254>    active mode: refreshes a changed pixel keeps being driven
-//   hold <0..63>       reinforcement frames for unchanged pixels (diff mode)
-//   mode active|direct|diff  waveform selection mode (see display/epd.h)
-//   ram new|old|both   direct mode: which controller RAM gets the frame
-//   spi <MHz>          SPI clock
-//   tcon <hex>         gate/source non-overlap (00 = shortest, 22 = default)
-//   pws <hex>          source/VCOM power saving (00 = off, 88 = OTP default)
-//   btst <6 hex>       booster strength, e.g. 171717 (default) or 3F3F3F (max)
-//   vcom <hex>         VCOM DC level: -0.1 V x (value+1), e.g. 0F = -1.6 V
-//   vcomhold on|off    keep VCOM at DC between refreshes instead of floating
-//   boost on|off       accepted, but always off (factory voltage only)
-//   lab                time refresh variants (nothing changes on screen)
-//   otp                dump and decode the factory waveforms
+//   clear              clean (full) refresh of the screen
 #include <Arduino.h>
 #include <SD.h>
 #include <lvgl.h>
 
 #include "board.h"
-#include "display/epd.h"
-#include "display/uc8253_otp.h"
 #include "hw/hw.h"
 #include "os/book.h"
 #include "os/display_port.h"
@@ -50,10 +31,7 @@
 
 static void printHelp() {
     Serial.println("commands: wifi SSID|PASS | feature [KEY on|off] | webfiles on|off | book FILE | sdput BYTES PATH | "
-                   "power | sleep | touchcal DX DY");
-    Serial.println("display: cfg | clear | deepclear | hz N | drive N | settle N | hold N | mode active|direct|diff | "
-                   "ram new|old|both | spi MHz | tcon HEX | pws HEX | btst HEX6 | vcom HEX | vcomhold on|off | "
-                   "boost on|off | lab | otp");
+                   "power | sleep | touchcal DX DY | clear");
 }
 
 static void handleCommand(String line) {
@@ -65,50 +43,6 @@ static void handleCommand(String line) {
     String arg = sp < 0 ? "" : line.substring(sp + 1);
     arg.trim();
     long n = arg.toInt();
-
-    epd::Config cfg = epd::config();
-    bool changed = true;
-    if (cmd == "hz" && n > 0) {
-        cfg.frameRateHz = n;
-    } else if (cmd == "drive" && n > 0) {
-        cfg.driveFrames = n > 252 ? 252 : n;
-    } else if (cmd == "hold" && arg.length()) {
-        cfg.holdFrames = n;
-    } else if (cmd == "spi" && n > 0) {
-        cfg.spiHz = n * 1000000UL;
-    } else if (cmd == "mode" && (arg == "direct" || arg == "diff" || arg == "active")) {
-        cfg.mode = arg == "direct" ? epd::Mode::Direct
-                   : arg == "diff" ? epd::Mode::Diff
-                                   : epd::Mode::Active;
-    } else if (cmd == "settle" && n > 0) {
-        cfg.settleFrames = n;
-    } else if (cmd == "tcon" && arg.length()) {
-        cfg.tcon = strtol(arg.c_str(), nullptr, 16);
-    } else if (cmd == "pws" && arg.length()) {
-        cfg.pws = strtol(arg.c_str(), nullptr, 16);
-    } else if (cmd == "boost" && (arg == "on" || arg == "off")) {
-        cfg.boost = arg == "on";
-    } else if (cmd == "vcomhold" && (arg == "on" || arg == "off")) {
-        cfg.vcomHold = arg == "on";
-    } else if (cmd == "vcom" && arg.length()) {  // hex VDCS value, e.g. vcom 0F = -1.6 V
-        cfg.vcom = strtol(arg.c_str(), nullptr, 16) & 0x7F;
-    } else if (cmd == "btst" && arg.length() == 6) {  // e.g. btst 3F3F3F
-        uint32_t v = strtoul(arg.c_str(), nullptr, 16);
-        cfg.btst[0] = v >> 16;
-        cfg.btst[1] = v >> 8;
-        cfg.btst[2] = v;
-    } else if (cmd == "ram" && (arg == "new" || arg == "old" || arg == "both")) {
-        cfg.directRam = arg == "new" ? epd::DirectRam::New
-                        : arg == "old" ? epd::DirectRam::Old
-                                       : epd::DirectRam::Both;
-    } else {
-        changed = false;
-    }
-    if (changed) {
-        epd::setConfig(cfg);
-        Serial.println(epd::describe());
-        return;
-    }
 
     // Settings that never touch the panel.
     if (cmd == "wifi") {  // wifi <ssid>|<password>
@@ -223,24 +157,13 @@ static void handleCommand(String line) {
         return;
     }
 
-    if (cmd == "lab") {
-        epd::runTimingLab(Serial);
-    } else if (cmd == "clear") {
-        epd::clear();
-        Serial.println("cleared");
-    } else if (cmd == "deepclear") {
-        uint32_t t0 = millis();
-        epd::deepClear();
-        Serial.printf("deep clear took %lu ms\n", (unsigned long)(millis() - t0));
-    } else if (cmd == "cfg") {
-        Serial.println(epd::describe());
-    } else if (cmd == "otp") {
-        uc8253::dumpOtp(Serial);
+    if (cmd == "clear") {
+        Serial.println("clean refresh");
     } else {
         printHelp();
         return;
     }
-    os::display::resume();  // these commands drew on the panel directly
+    os::display::resume();  // redraw everything with a clean refresh
 }
 
 void setup() {
@@ -263,7 +186,6 @@ void setup() {
     if (!hw::beginCharger()) Serial.println("charger not found");
     if (!hw::beginGauge()) Serial.println("fuel gauge not found");
 
-    epd::begin();
     lv_init();
     os::display::begin();
     os::input::begin();

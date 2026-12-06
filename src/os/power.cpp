@@ -8,7 +8,6 @@
 #include <time.h>
 
 #include "board.h"
-#include "display/epd.h"
 #include "display_port.h"
 #include "features.h"
 #include "hw/hw.h"
@@ -150,7 +149,7 @@ uint32_t deepAfter = 3600;  // seconds asleep before deep sleep, 0 = never
 // light off) so nothing floats meanwhile.
 [[noreturn]] void deepSleep(bool keyWakes) {
     display::waitIdle();
-    epd::powerOff();
+    display::powerOff();
     board::radiosOff();
     ledcDetachPin(PIN_KB_BACKLIGHT);
     pinMode(PIN_KB_BACKLIGHT, OUTPUT);
@@ -262,7 +261,7 @@ void sleepNow() {
     updateLockScreen();
     lv_scr_load(lock);
     display::cleanNow();
-    epd::powerOff();
+    display::powerOff();
 
     net::suspend(true);
     board::setKeyboardBacklight(0);
@@ -290,7 +289,7 @@ void sleepNow() {
 
 void restart() {
     display::waitIdle();
-    epd::powerOff();
+    display::powerOff();
     ESP.restart();
 }
 

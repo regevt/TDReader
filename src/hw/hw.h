@@ -29,9 +29,10 @@ const char *chargerState();  // power.cpp
 // Input.
 bool beginKeyboard();
 bool beginTouch();
-// Returns the typed character (0 if no new press). Shift, Sym and Alt are
-// sticky (press, then the key) and return kKeyModifier; Sym acts when it is
-// released, and held for 0.6 s it gives kKeyLight instead. Sym can also be
+// Returns the typed character (0 if no new press). Shift and Sym are sticky
+// for one key (press, then the key); Alt turns arrow mode on and off. All
+// three return kKeyModifier. Sym acts when it is released, and held for
+// 2 s it gives kKeyLight instead. Sym can also be
 // held down while pressing the key. Prints every event to `out`.
 constexpr char kKeyModifier = 0x01;
 constexpr char kKeyMic = 0x05;    // the microphone key (Sym + mic = '0')
@@ -42,12 +43,18 @@ constexpr char kKeySave = 0x0E;    // Sym + Enter
 constexpr char kKeyCancel = 0x0F;  // Sym + Backspace
 constexpr char kKeyHelp = 0x10;    // both Shift keys held together
 constexpr char kKeyEsc = 0x1B;     // Alt+Q
-constexpr char kKeyUp = 0x11, kKeyDown = 0x12, kKeyLeft = 0x13, kKeyRight = 0x14;  // Alt+E/X/S/F
+constexpr char kKeyUp = 0x11, kKeyDown = 0x12, kKeyLeft = 0x13, kKeyRight = 0x14;  // arrow mode E/X/S/F
 constexpr char kKeyOther = 0x15;   // a key with nothing on this layer (still wakes the screen)
 char pollKeyboard(Print &out);
+// Moves waiting key events from the keyboard chip into a buffer, so none
+// are lost while the main loop is blocked (an e-paper refresh). Cheap when
+// nothing changed.
+void serviceKeyboard();
+// Key events are buffered and not handled yet.
+bool keysPending();
 // The last key returned is still held down (for repeats).
 bool keyHeld();
-// Modifiers waiting for their key: bit 0 Shift, 1 Sym, 2 Alt.
+// Modifiers waiting for their key: bit 0 Shift, 1 Sym; bit 2 arrow mode (Alt).
 uint8_t keyboardModifiers();
 // The Sym-layer character of a key that typed `c` ('w' -> '1'); 0 if none.
 char symbolFor(char c);

@@ -3,7 +3,6 @@
 #include <Preferences.h>
 
 #include "board.h"
-#include "display_port.h"
 #include "features.h"
 #include "hw/hw.h"
 #include "shell.h"
@@ -48,7 +47,9 @@ void readTouch(lv_indev_drv_t *, lv_indev_data_t *data) {
 }
 
 // Keyboard. A key stays pressed for LVGL while it is held, so LVGL repeats
-// it (Space and Backspace move the focus again and again).
+// it (Space and Backspace move the focus again and again). Keys typed while
+// the screen was busy are all handed over in one go (continue_reading), so
+// the next refresh shows them together instead of one refresh per letter.
 class NullPrint : public Print {
     size_t write(uint8_t) override { return 1; }
 } quiet;
@@ -70,7 +71,8 @@ uint32_t translate(char c) {
     }
 }
 
-// Modifier feedback: a badge in the corner while one waits for its key, and
+// Modifier feedback: a badge in the corner while one waits for its key (or
+// arrow mode is on), and
 // one short blink of the keyboard light on every press (the light itself
 // stays as it was).
 lv_obj_t *badge = nullptr;
@@ -93,7 +95,9 @@ void showModifiers() {
         lv_obj_add_flag(badge, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    lv_label_set_text(badge, m & 4 ? "ALT" : m & 2 ? "SYM" : "SHIFT");
+    const char *one = m & 2 ? "SYM" : m & 1 ? "SHIFT" : nullptr;  // waiting for one key
+    if (m & 4) lv_label_set_text_fmt(badge, one ? "ARROWS  %s" : "ARROWS", one);  // Alt: arrow mode
+    else lv_label_set_text(badge, one);
     lv_obj_clear_flag(badge, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(badge);
 }
@@ -106,21 +110,6 @@ void blink() {
     board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? 0 : kLightOn);
     lv_timer_t *t = lv_timer_create(endBlink, 150, nullptr);
     lv_timer_set_repeat_count(t, 1);
-}
-
-// Moving the selection leaves a faint trace where the frame was: once the
-// keys have been still for a moment, the panel gets one more drive.
-lv_timer_t *touchUpTimer = nullptr;
-
-void onTouchUp(lv_timer_t *t) {
-    lv_timer_pause(t);
-    display::touchUp();
-}
-
-void touchUpSoon() {
-    if (!touchUpTimer) touchUpTimer = lv_timer_create(onTouchUp, 900, nullptr);
-    lv_timer_reset(touchUpTimer);
-    lv_timer_resume(touchUpTimer);
 }
 
 bool isTextarea(lv_obj_t *o) { return o && lv_obj_check_type(o, &lv_textarea_class); }
@@ -204,9 +193,6 @@ void readKeys(lv_indev_drv_t *, lv_indev_data_t *data) {
     queued = 0;
     if (keyDown) {
         if (!c && hw::keyHeld()) {  // still held: LVGL repeats it
-            if (pendingKey == LV_KEY_NEXT || pendingKey == LV_KEY_PREV || pendingKey == LV_KEY_UP ||
-                pendingKey == LV_KEY_DOWN)
-                touchUpSoon();  // after the last repeat
             data->key = pendingKey;
             data->state = LV_INDEV_STATE_PRESSED;
             return;
@@ -214,6 +200,7 @@ void readKeys(lv_indev_drv_t *, lv_indev_data_t *data) {
         queued = c;
         data->key = pendingKey;
         data->state = LV_INDEV_STATE_RELEASED;
+        data->continue_reading = queued || hw::keysPending();
         keyDown = false;
         // The key changed the page (Enter saved a form): the focus moved to
         // something else, which must not get this release as a click.
@@ -226,7 +213,6 @@ void readKeys(lv_indev_drv_t *, lv_indev_data_t *data) {
         lv_disp_trig_activity(nullptr);  // modifiers too: they keep the screen awake
         k = route(c);
         showModifiers();
-        if (k == LV_KEY_NEXT || k == LV_KEY_PREV || k == LV_KEY_UP || k == LV_KEY_DOWN) touchUpSoon();
     }
     if (k) {
         lv_group_t *g = keyGroup;
@@ -235,11 +221,12 @@ void readKeys(lv_indev_drv_t *, lv_indev_data_t *data) {
         keyDown = true;
         data->key = k;
         data->state = LV_INDEV_STATE_PRESSED;
-        data->continue_reading = false;
+        data->continue_reading = hw::keysPending();  // its release (or the next key) is already here
         return;
     }
     data->key = pendingKey;
     data->state = LV_INDEV_STATE_RELEASED;
+    data->continue_reading = c && hw::keysPending();  // a key used here (a modifier): on to the next
 }
 
 }  // namespace

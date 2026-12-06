@@ -13,6 +13,7 @@ namespace os::apps {
 namespace {
 
 lv_obj_t *calibrateButton = nullptr;  // shown only while touch is on
+lv_obj_t *chooseButton = nullptr;     // "Choose network", only while Wi-Fi is on
 void setShown(lv_obj_t *o, bool on);
 
 void onSwitch(lv_event_t *e) {
@@ -20,6 +21,28 @@ void onSwitch(lv_event_t *e) {
     const auto f = (features::Feature)(uintptr_t)lv_event_get_user_data(e);
     features::set(f, lv_obj_has_state(sw, LV_STATE_CHECKED));
     if (f == features::Touch) setShown(calibrateButton, features::enabled(f));
+    if (f == features::Wifi) setShown(chooseButton, features::enabled(f));
+}
+
+// Keys select a whole row (framed), not its switch; Enter flips the switch.
+void onRowKey(lv_event_t *e) {
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_KEYPAD) return;  // touch: the switch itself
+    lv_obj_t *sw = (lv_obj_t *)lv_event_get_user_data(e);
+    if (lv_obj_has_state(sw, LV_STATE_CHECKED)) lv_obj_clear_state(sw, LV_STATE_CHECKED);
+    else lv_obj_add_state(sw, LV_STATE_CHECKED);
+    lv_event_send(sw, LV_EVENT_VALUE_CHANGED, nullptr);
+}
+
+void keyRow(lv_obj_t *row, lv_obj_t *sw) {
+    lv_group_remove_obj(sw);
+    lv_group_add_obj(lv_group_get_default(), row);  // this screen's group (it may not be showing yet)
+    for (lv_style_selector_t st : {LV_STATE_FOCUSED, LV_STATE_FOCUS_KEY}) {  // as display_port's frame
+        lv_obj_set_style_border_width(row, 4, st);
+        lv_obj_set_style_border_color(row, lv_color_black(), st);
+        lv_obj_set_style_outline_width(row, 0, st);
+    }
+    lv_obj_add_event_cb(row, onRowKey, LV_EVENT_CLICKED, sw);
 }
 
 // A row: the feature's name and its switch. `status` adds a second line
@@ -55,6 +78,7 @@ lv_obj_t *addSwitch(lv_obj_t *parent, features::Feature f, lv_obj_t **statusOut 
         lv_obj_align_to(status, name, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
         *statusOut = status;
     }
+    keyRow(row, sw);
     return row;
 }
 
@@ -101,7 +125,7 @@ void resetPage() {
     wifiStatus = netList = nullptr;
     wifiRowStatus = nullptr;
     webRow = webSwitch = webInfo = nullptr;
-    calibrateButton = nullptr;
+    calibrateButton = chooseButton = nullptr;
     lv_obj_clean(root);
     lv_obj_scroll_to_y(root, 0, LV_ANIM_OFF);
     lv_obj_t *b = lv_btn_create(root);
@@ -314,6 +338,7 @@ void addWebRow(lv_obj_t *parent) {
     lv_obj_set_size(webSwitch, 44, 24);
     lv_obj_align(webSwitch, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(webSwitch, onWebSwitch, LV_EVENT_VALUE_CHANGED, nullptr);
+    keyRow(webRow, webSwitch);
     lv_obj_t *name = lv_label_create(webRow);
     lv_label_set_text(name, "SD card over Wi-Fi");
     lv_obj_set_width(name, LV_PCT(75));
@@ -344,16 +369,20 @@ void onInfo(lv_event_t *) {
 }
 
 void onWifiRow(lv_event_t *) {
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;  // keys: onRowKey
     if (features::enabled(features::Wifi)) showWifi();  // off: nothing to choose from
 }
+
+void onChoose(lv_event_t *) { showWifi(); }
 
 const char *help() {
     if (onWifiPage)
         return "Space / Backspace\tMove\nEnter\tConnect to the network\nSym + Backspace\tBack";
     if (onInfoPage) return "Space / Backspace\tTurn the page\nSym + Backspace\tBack";
-    return "Space / Backspace\tMove\nEnter\tSwitch on/off, open a list\n"
+    return "Space / Backspace\tMove\nEnter\tSwitch the setting, open a list\n"
            "In a list\tSpace / Backspace choose, Enter picks,\n\tSym + Backspace leaves it unchanged\n"
-           "Wi-Fi line\tEnter: choose a network\nSym + Backspace\tBack";
+           "Choose network\tShown while Wi-Fi is on\nSym + Backspace\tBack";
 }
 
 bool onBack() {
@@ -397,24 +426,16 @@ void showMain() {
     lv_obj_t *content = root;
     ui::section(content, "Connections");
     {
-        // Tapping the row (not the switch) opens the network picker. For
-        // keys the row comes first: Enter on it opens the picker, on the
-        // switch below it turns Wi-Fi on or off.
+        // Tapping the row (not the switch) opens the network picker; with
+        // keys Enter flips Wi-Fi and "Choose network" (while on) opens it.
         lv_obj_t *row = addSwitch(content, features::Wifi, &wifiRowStatus);
-        lv_obj_t *sw = lv_obj_get_child(row, 0);
-        lv_group_remove_obj(sw);
-        lv_group_add_obj(input::group(), row);
-        lv_group_add_obj(input::group(), sw);
-        for (lv_style_selector_t st : {LV_STATE_FOCUSED, LV_STATE_FOCUS_KEY}) {  // see display_port
-            lv_obj_set_style_outline_width(row, 3, st);
-            lv_obj_set_style_outline_color(row, lv_color_black(), st);
-            lv_obj_set_style_outline_pad(row, 0, st);
-        }
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_color(row, lv_color_white(), LV_STATE_PRESSED);
         lv_obj_set_style_text_color(row, lv_color_black(), LV_STATE_PRESSED);
         lv_obj_add_event_cb(row, onWifiRow, LV_EVENT_CLICKED, nullptr);
         ui::ignoreDrags(row);
+        chooseButton = button(content, LV_SYMBOL_WIFI "  Choose network", onChoose);
+        if (!features::enabled(features::Wifi)) lv_obj_add_flag(chooseButton, LV_OBJ_FLAG_HIDDEN);
         addWebRow(content);
         onMainTick(nullptr);
         wifiTimer = lv_timer_create(onMainTick, 2000, nullptr);
