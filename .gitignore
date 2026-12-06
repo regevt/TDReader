@@ -4,6 +4,3 @@
 .vscode/launch.json
 .vscode/ipch
 .DS_Store
-
-# Vendor datasheets and schematic: kept locally, not published
-docs/hardware/

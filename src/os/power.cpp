@@ -143,7 +143,7 @@ class NullPrint : public Print {
     size_t write(uint8_t) override { return 1; }
 } quiet;
 
-uint32_t deepAfter = 4 * 3600;  // seconds asleep before deep sleep, 0 = never
+uint32_t deepAfter = 3600;  // seconds asleep before deep sleep, 0 = never
 
 // The deepest sleep: everything off but the wake-up logic; waking restarts
 // the device. Output pins keep their level (rails, chip selects, keyboard
@@ -214,7 +214,7 @@ void sleepUntilKey() {
 void begin() {
     prefs.begin("power", false);
     sleepAfter = prefs.getUInt("sleep", 60);
-    deepAfter = prefs.getUInt("deep", 4 * 3600);
+    deepAfter = prefs.getUInt("deep", 3600);
     if (deepAfter && deepAfter < 3600) deepAfter = 3600;  // the 5-minute test choice is gone: 1 hour
     // Back from a measured deep sleep: count it.
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
