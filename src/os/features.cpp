@@ -3,6 +3,7 @@
 #include <Preferences.h>
 
 #include "board.h"
+#include "input_port.h"
 #include "net.h"
 
 namespace os::features {
@@ -12,6 +13,7 @@ namespace {
 const Info kInfo[Count] = {
     {"wifi", "Wi-Fi", false},
     {"kblight", "Keyboard light", false},
+    {"touch", "Touch screen", true},
 };
 
 bool state[Count];
@@ -24,6 +26,9 @@ void apply(Feature f, bool on) {
             break;
         case KeyBacklight:
             board::setKeyboardBacklight(on ? 160 : 0);
+            break;
+        case Touch:
+            input::enableTouch(on);
             break;
         default:
             break;

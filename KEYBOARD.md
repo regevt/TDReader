@@ -1,0 +1,81 @@
+# Keyboard control
+
+Everything on TDReader can be done from the keyboard, with touch switched off, and mostly with
+one hand.
+
+## The rule
+
+| Keys | Does |
+| --- | --- |
+| **Space** | Down / next. Next page while reading. |
+| **Backspace** | Up / previous. Previous page while reading. |
+| **Enter** | OK, select, toggle. Does nothing while reading. |
+| **Sym + Enter** | Save and leave, where Enter itself is needed (the note editor, where Enter is a new line). |
+| **Sym + Backspace** | Cancel, back, close. Means *No* in a dialog. |
+| **Hold Sym** (about 0.6 s) | Keyboard light on / off. |
+| **Shift + Shift** (both held) | Cheat sheet, on any screen. |
+
+- Space and Backspace wrap around at the ends of a list and repeat while held.
+- Shift, Sym and Alt are sticky: press one, then the key. Pressing it again cancels it.
+  Sym acts when it is released, so holding it for the light never leaves Sym on.
+- Alt + E / S / F / X are arrow keys.
+- Shift + Space just types a space (it used to toggle the light).
+
+## Letter shortcuts
+
+Letters work as shortcuts only when no text box is being typed in.
+
+| Screen | Keys |
+| --- | --- |
+| Reading | **M** menu, **C** chapters, **L** library, **N** notes, **S** settings |
+| Library | **N** notes, **S** settings, **D** delete the selected book (and its cache), after a Yes/No |
+| Notes list | **N** new note, **R** rename, **D** delete |
+
+Books can't be renamed.
+
+## Dialogs
+
+Every question is **Yes / No**, with **No** selected to start with. Space moves between them, Enter
+picks, Sym + Backspace is No. The power menu (Sleep / Restart / Power off) works the same way.
+
+In the note editor, Sym + Backspace asks *Discard changes?* (only if the note changed);
+Sym + Enter saves and goes back.
+
+## Text boxes in a menu
+
+A text box inside a menu (such as *Go to %* in the reading menu) is just another item until you
+press Enter on it. Then you type; Enter confirms and Sym + Backspace cancels.
+
+## Dropdowns
+
+Enter opens a dropdown. While it is open, Space and Backspace move through the choices, Enter
+picks one and Sym + Backspace closes it unchanged.
+
+## Seeing where you are
+
+- The selected item always has a thick black frame. (Not inverted: e-paper's quick refresh leaves a
+  large black area gray, with a ghost where it was.) Long lists turn a page to keep it in view.
+- While a modifier is waiting for its key, a small **SYM**, **SHIFT** or **ALT** badge sits in the
+  bottom-right corner.
+- Every press of a modifier gives one short blink of the keyboard light: a flash if the light is
+  off, a dip if it is on. It never changes whether the light is on.
+
+## Cheat sheet
+
+Shift + Shift shows the keys for the current screen first, then the global keys. Space turns its
+page; any other key closes it. The library has a small line at the bottom as a reminder:
+*Shift + Shift: keys*.
+
+## Touch
+
+Settings has a **Touch** switch, saved across restarts. It can always be switched back on from the
+keyboard. While touch is off, *Calibrate touch* is hidden.
+
+## Build order
+
+1. Foundation: focus groups per screen, the key rule, highlight, modifier badge and blink, Sym long
+   press.
+2. Reader: library, reading, menu, chapters.
+3. Notes.
+4. Settings, Wi-Fi picker, power menu.
+5. Cheat sheet, library hint line, Touch switch, testing.

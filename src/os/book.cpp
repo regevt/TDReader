@@ -514,6 +514,16 @@ bool looksLikeHeading(const String &para) {
 
 String cachePath(const String &file, const char *ext) { return String(kCacheDir) + "/" + file + "." + ext; }
 
+void remove(const String &file) {
+    static const char *const kExts[] = {"txt", "toc", "meta", "pos", "p0", "p1", "p2", "p3",
+                                        "p4", "p5", "p6", "p7"};  // page caches as above
+    for (const char *ext : kExts) {
+        const String p = cachePath(file, ext);
+        if (SD.exists(p)) SD.remove(p);
+    }
+    SD.remove(String(kDir) + "/" + file);
+}
+
 // ---------------------------------------------------------------- Converter
 
 struct Converter::Impl {

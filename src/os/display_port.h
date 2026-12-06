@@ -16,6 +16,10 @@ void service();  // call often from the main loop
 // (~1.7 s, the panel flashes). Clears ghosting and leftover charge.
 void requestClean();
 
+// Drives the whole panel once more toward what it shows, without a flash
+// (~0.6 s): clears traces of moved highlights.
+void touchUp();
+
 // Waits for a refresh in progress to finish, so the panel can be used
 // directly (from the main loop, not from LVGL callbacks).
 void waitIdle();

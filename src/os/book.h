@@ -64,5 +64,7 @@ bool load(const String &file, Text &out);
 uint32_t savedPosition(const String &file);
 void savePosition(const String &file, uint32_t offset);
 String cachePath(const String &file, const char *ext);
+// Deletes the book and everything cached for it.
+void remove(const String &file);
 
 }  // namespace os::book

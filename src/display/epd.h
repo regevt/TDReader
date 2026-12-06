@@ -152,6 +152,11 @@ void clear();
 // repeatable starting point.
 void deepClear();
 
+// Active mode: every pixel gets another settle period of drive toward the
+// colour it already has (no flash). Clears the faint trace fast refreshes
+// leave where something was black.
+void touchUpAll();
+
 // One frame with the fast waveform, in two steps so the CPU can work while the panel
 // refreshes: beginFrame() sends the data and starts the refresh, finishFrame()
 // waits for it. `frame` must stay unchanged until finishFrame() returns.

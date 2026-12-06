@@ -28,10 +28,42 @@ void setBackHandler(bool (*handler)());
 // Swipes inside the app: the handler gets them first and returns true when
 // it used one (else: up/down turn pages, right goes back).
 void setSwipeHandler(bool (*handler)(lv_dir_t));
+// Keys (see KEYBOARD.md). The screen's key handler gets each key first (a
+// character or an hw::kKey* code) while no text box is being typed in and
+// no dialog is open; it returns true when it used the key. The save handler
+// runs on Sym + Enter. Set them from build(), like the back handler.
+void setKeyHandler(bool (*handler)(char key));
+void setSaveHandler(bool (*handler)());
+// Sym + Backspace when no dialog is open: this handler first (return false
+// for the usual back()).
+void setCancelHandler(bool (*handler)());
+// This screen's keys for the cheat sheet: a function returning lines of
+// "keys\twhat" (it may depend on what the screen shows).
+void setHelp(const char *(*provider)());
+
+// Called by the keyboard driver.
+bool key(char c);
+bool save();
+void cancel();  // Sym + Backspace: the open dialog's cancel, else back()
+void help();    // Shift + Shift
+void turnPage(int by);  // Space / Backspace on a page with nothing to select
 
 }  // namespace shell
 
 namespace ui {
+
+// Dialogs and menus over the screen (on the top layer). pushModal() gives
+// `root` its own focus group: call it before creating the children, so
+// they join it. Sym + Backspace calls onCancel; onKey, if given, gets the
+// other keys first (as a screen's key handler). closeModal() deletes root.
+void pushModal(lv_obj_t *root, void (*onCancel)(), bool (*onKey)(char) = nullptr);
+void closeModal(lv_obj_t *root);
+bool modalOpen();
+// A Yes/No question, No selected. onYes runs after it closed.
+void confirm(const char *question, void (*onYes)());
+// A text box inside a menu: just an item until Enter starts typing in it.
+void menuField(lv_obj_t *textarea);
+bool isMenuField(lv_obj_t *obj);
 
 // Shared look for app content.
 lv_obj_t *section(lv_obj_t *parent, const char *title);                      // bold heading

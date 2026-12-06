@@ -233,9 +233,9 @@ void stopTimer() {
 }
 
 void closeMenu() {
-    if (menu) lv_obj_del_async(menu);
+    if (!menu) return;
+    ui::closeModal(menu);
     menu = gotoField = nullptr;
-    if (pageObj) lv_group_focus_obj(pageObj);  // keys turn pages again
     display::requestClean();
 }
 
@@ -245,9 +245,14 @@ void stopBatteryTimer() {
     batteryLabel = nullptr;
 }
 
+lv_obj_t *keysHint = nullptr;  // the library's bottom line
+
 void resetPage() {
     stopBatteryTimer();
     pageObj = pageLabel = status = nullptr;
+    if (keysHint) lv_obj_del(keysHint);
+    keysHint = nullptr;
+    lv_obj_set_style_pad_bottom(root, 8, 0);
     lv_obj_clean(root);
     lv_obj_scroll_to_y(root, 0, LV_ANIM_OFF);
     display::requestClean();
@@ -400,14 +405,6 @@ void turn(int by) {
 
 void showMenu();
 
-void onPageKey(lv_event_t *e) {
-    const uint32_t k = lv_event_get_key(e);
-    if (menu) return;
-    if (k == LV_KEY_RIGHT || k == LV_KEY_DOWN || k == LV_KEY_ENTER || k == ' ') turn(1);
-    else if (k == LV_KEY_LEFT || k == LV_KEY_UP || k == LV_KEY_BACKSPACE) turn(-1);
-    else if (k == 'm' || k == 'M') showMenu();
-}
-
 void onPageTap(lv_event_t *) {
     lv_indev_t *indev = lv_indev_get_act();
     if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER || menu) return;
@@ -432,6 +429,7 @@ void showLibrary();
 void closeBook();
 
 void onSettings(lv_event_t *) { shell::open(settings()); }
+
 void onLibraryLink(lv_event_t *) {
     closeBook();
     showLibrary();
@@ -445,7 +443,7 @@ lv_obj_t *headerButton(lv_obj_t *row, const char *symbol, lv_event_cb_t cb) {
     lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_set_ext_click_area(b, 4);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
-    lv_group_remove_obj(b);  // touch only: keys stay with the page (Space, Enter turn pages)
+    lv_group_remove_obj(b);  // touch only: N and S on the keyboard
     lv_obj_t *icon = lv_label_create(b);
     lv_label_set_text(icon, symbol);
     lv_obj_center(icon);
@@ -499,9 +497,6 @@ void showReading() {
     lv_obj_add_flag(pageObj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(pageObj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(pageObj, onPageTap, LV_EVENT_CLICKED, nullptr);
-    lv_obj_add_event_cb(pageObj, onPageKey, LV_EVENT_KEY, nullptr);
-    lv_group_add_obj(input::group(), pageObj);
-    lv_group_focus_obj(pageObj);
 
     pageLabel = lv_label_create(pageObj);
     lv_obj_set_style_text_font(pageLabel, L.font, 0);
@@ -560,7 +555,7 @@ void onGoto(lv_event_t *) {
 }
 
 void showMenu() {
-    if (menu) return;
+    if (menu || !text) return;
     // `menu` is a transparent full-screen backdrop (a tap on it closes the
     // menu); the box sits on it.
     menu = lv_obj_create(lv_layer_top());
@@ -569,6 +564,7 @@ void showMenu() {
     lv_obj_add_flag(menu, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(menu, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(menu, onBackdrop, LV_EVENT_CLICKED, nullptr);
+    ui::pushModal(menu, closeMenu);
 
     lv_obj_t *box = lv_obj_create(menu);
     lv_obj_set_size(box, 220, LV_SIZE_CONTENT);
@@ -611,10 +607,10 @@ void showMenu() {
     lv_textarea_set_placeholder_text(gotoField, "Go to %");
     lv_obj_set_style_anim_time(gotoField, 0, LV_PART_CURSOR);
     lv_obj_add_event_cb(gotoField, onGoto, LV_EVENT_READY, nullptr);
+    ui::menuField(gotoField);  // Enter on it, then type the %, then Enter
     b = menuButton(row, "Go", onGoto);
     lv_obj_set_width(b, 56);
-    lv_group_focus_obj(gotoField);
-    lv_obj_add_state(gotoField, LV_STATE_FOCUSED);
+    lv_group_remove_obj(b);  // keys: Enter in the field
     display::requestClean();
 }
 
@@ -629,7 +625,15 @@ void onChapter(lv_event_t *e) {
 
 void onChaptersClose(lv_event_t *) { showReading(); }
 
+// Focuses `obj` (if any), turning the page to it.
+void focusOn(lv_obj_t *obj) {
+    if (!obj) return;
+    lv_obj_update_layout(root);  // positions, for the page turn
+    lv_group_focus_obj(obj);
+}
+
 void showChapters() {
+    if (!text || text->chapters.empty()) return;
     view = View::Chapters;
     resetPage();
     lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
@@ -638,12 +642,15 @@ void showChapters() {
     lv_obj_set_style_pad_hor(close, 10, 0);
     lv_obj_set_style_radius(close, 6, 0);
     lv_obj_add_event_cb(close, onChaptersClose, LV_EVENT_CLICKED, nullptr);
+    lv_group_remove_obj(close);  // keys: Sym + Backspace
     lv_obj_t *cl = lv_label_create(close);
     lv_label_set_text(cl, LV_SYMBOL_CLOSE " Close");
     lv_obj_center(cl);
     const String current = chapterAt(pages[page]);
+    lv_obj_t *here = nullptr;
     for (const book::Chapter &c : text->chapters) {
         lv_obj_t *b = lv_btn_create(root);
+        if (c.title == current) here = b;
         lv_obj_set_size(b, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_style_pad_all(b, 6, 0);
         lv_obj_set_style_radius(b, 6, 0);
@@ -653,11 +660,13 @@ void showChapters() {
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_label_set_text_fmt(l, "%s%s", c.title == current ? LV_SYMBOL_RIGHT " " : "", c.title.c_str());
     }
+    focusOn(here);
 }
 
 // ---------------------------------------------------------------- library
 
 std::vector<book::Entry> shelf;  // what the buttons point at
+int focusIndex = -1;             // the book to select when the library is shown next
 
 void onBook(lv_event_t *e) {
     const auto *entry = (const book::Entry *)lv_event_get_user_data(e);
@@ -670,6 +679,12 @@ void showLibrary() {
     view = View::Library;
     resetPage();
     addHeader("Library", &lv_font_montserrat_20);
+    // A fixed line at the bottom (on the screen, not in the paged content).
+    keysHint = lv_label_create(lv_obj_get_screen(root));
+    lv_obj_set_style_text_font(keysHint, &lv_font_montserrat_14, 0);
+    lv_label_set_text(keysHint, "Shift + Shift: keys");
+    lv_obj_align(keysHint, LV_ALIGN_BOTTOM_MID, 0, -3);
+    lv_obj_set_style_pad_bottom(root, 24, 0);
     if (!storage::sdAvailable(true)) {  // also mounts the card (the Reader is built at boot)
         shelf.clear();
         ui::note(root, "No SD card. Put one in with your books in the Books folder.");
@@ -682,8 +697,12 @@ void showLibrary() {
         return;
     }
     shelf = book::library();
+    lv_obj_t *select = nullptr;  // where a deleted book was, else the book just closed
     for (const book::Entry &b : shelf) {
         lv_obj_t *btn = lv_btn_create(root);
+        lv_obj_set_user_data(btn, (void *)&b);
+        const int i = &b - shelf.data();
+        if (i == focusIndex || (focusIndex < 0 && b.file == file)) select = btn;
         lv_obj_set_size(btn, LV_PCT(100), 40);
         lv_obj_set_style_pad_hor(btn, 6, 0);
         lv_obj_set_style_radius(btn, 6, 0);
@@ -701,6 +720,29 @@ void showLibrary() {
     }
     if (shelf.empty())
         ui::note(root, "No books yet. Put .epub or .txt files in the Books folder on the SD card.");
+    focusIndex = -1;
+    focusOn(select);
+}
+
+// D in the library: delete the selected book, after a Yes.
+String toDelete;
+
+void deleteBook() {
+    book::remove(toDelete);
+    if (toDelete == file) file = "";
+    showLibrary();
+}
+
+void askDelete() {
+    lv_obj_t *f = lv_group_get_focused(input::group());
+    const auto *entry = f ? (const book::Entry *)lv_obj_get_user_data(f) : nullptr;
+    if (!entry) return;
+    toDelete = entry->file;
+    focusIndex = entry - shelf.data();
+    if (focusIndex >= (int)shelf.size() - 1) focusIndex--;  // the last one: the one above it
+    static String q;
+    q = "Delete \"" + entry->title + "\"?";
+    ui::confirm(q.c_str(), deleteBook);
 }
 
 // ---------------------------------------------------------------- navigation
@@ -710,6 +752,57 @@ bool onSwipe(lv_dir_t dir) {
     if (dir == LV_DIR_LEFT || dir == LV_DIR_TOP) turn(1);
     else turn(-1);
     return true;
+}
+
+bool onKey(char c) {
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    if (c == 'n') {
+        shell::open(notes());
+        return true;
+    }
+    if (c == 's') {
+        shell::open(settings());
+        return true;
+    }
+    switch (view) {
+        case View::Reading:
+            switch (c) {
+                case ' ':
+                case hw::kKeyRight:
+                case hw::kKeyDown: turn(1); return true;
+                case hw::kKeyBackspace:
+                case hw::kKeyLeft:
+                case hw::kKeyUp: turn(-1); return true;
+                case 'm': showMenu(); return true;
+                case 'c': showChapters(); return true;
+                case 'l':
+                    closeBook();
+                    showLibrary();
+                    return true;
+                case hw::kKeyEnter: return true;  // nothing while reading
+                default: return false;
+            }
+        case View::Library:
+            if (c == 'd') {
+                askDelete();
+                return true;
+            }
+            return false;
+        default:
+            return false;
+    }
+}
+
+const char *help() {
+    switch (view) {
+        case View::Reading:
+            return "Space\tNext page\nBackspace\tPrevious page\nM\tMenu: text size, go to %\n"
+                   "C\tChapters\nL\tLibrary\nN\tNotes\nS\tSettings";
+        case View::Chapters:
+            return "Space / Backspace\tMove\nEnter\tGo to the chapter\nSym + Backspace\tBack to the page";
+        default:
+            return "Space / Backspace\tMove\nEnter\tOpen the book\nD\tDelete the book\nN\tNotes\nS\tSettings";
+    }
 }
 
 bool onBack() {
@@ -729,13 +822,11 @@ bool onBack() {
     return false;
 }
 
-// Back from Notes or Settings: keys go to the page again, and the battery is fresh.
-void onScreenLoaded(lv_event_t *) {
-    updateBattery(nullptr);
-    if (view == View::Reading && pageObj && !menu) lv_group_focus_obj(pageObj);
-}
+// Back from Notes or Settings: the battery is fresh.
+void onScreenLoaded(lv_event_t *) { updateBattery(nullptr); }
 
 void onDeleted(lv_event_t *) {
+    keysHint = nullptr;  // goes with the screen
     stopBatteryTimer();
     closeBook();
     if (menu) lv_obj_del(menu);
@@ -752,6 +843,8 @@ void buildReader(lv_obj_t *content) {
     lv_obj_add_event_cb(lv_obj_get_screen(content), onScreenLoaded, LV_EVENT_SCREEN_LOADED, nullptr);
     shell::setBackHandler(onBack);
     shell::setSwipeHandler(onSwipe);
+    shell::setKeyHandler(onKey);
+    shell::setHelp(help);
     showLibrary();
 }
 

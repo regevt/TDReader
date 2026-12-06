@@ -9,6 +9,7 @@ namespace os::features {
 enum Feature : uint8_t {
     Wifi,              // ESP32 Wi-Fi radio (on demand: see os/net.h)
     KeyBacklight,      // keyboard backlight
+    Touch,             // the touch screen (off: keys only)
     Count,
 };
 

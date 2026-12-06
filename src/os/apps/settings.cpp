@@ -12,10 +12,14 @@ namespace os::apps {
 
 namespace {
 
+lv_obj_t *calibrateButton = nullptr;  // shown only while touch is on
+void setShown(lv_obj_t *o, bool on);
+
 void onSwitch(lv_event_t *e) {
     lv_obj_t *sw = lv_event_get_target(e);
     const auto f = (features::Feature)(uintptr_t)lv_event_get_user_data(e);
     features::set(f, lv_obj_has_state(sw, LV_STATE_CHECKED));
+    if (f == features::Touch) setShown(calibrateButton, features::enabled(f));
 }
 
 // A row: the feature's name and its switch. `status` adds a second line
@@ -97,6 +101,7 @@ void resetPage() {
     wifiStatus = netList = nullptr;
     wifiRowStatus = nullptr;
     webRow = webSwitch = webInfo = nullptr;
+    calibrateButton = nullptr;
     lv_obj_clean(root);
     lv_obj_scroll_to_y(root, 0, LV_ANIM_OFF);
     lv_obj_t *b = lv_btn_create(root);
@@ -104,6 +109,7 @@ void resetPage() {
     lv_obj_set_style_pad_hor(b, 10, 0);
     lv_obj_set_style_radius(b, 6, 0);
     lv_obj_add_event_cb(b, onBackButton, LV_EVENT_CLICKED, nullptr);
+    lv_group_remove_obj(b);  // keys: Sym + Backspace
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, LV_SYMBOL_LEFT " Back");
     lv_obj_center(l);
@@ -133,7 +139,7 @@ String statusText() {
 }
 
 void closePassword() {
-    if (pwDialog) lv_obj_del_async(pwDialog);
+    ui::closeModal(pwDialog);
     pwDialog = pwField = pwShow = nullptr;
     display::requestClean();
 }
@@ -167,6 +173,7 @@ void askPassword(const String &ssid) {
     lv_obj_set_style_pad_all(pwDialog, 10, 0);
     lv_obj_set_style_pad_gap(pwDialog, 8, 0);
     lv_obj_set_flex_flow(pwDialog, LV_FLEX_FLOW_COLUMN);
+    ui::pushModal(pwDialog, closePassword);
     lv_obj_t *l = lv_label_create(pwDialog);
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -179,11 +186,13 @@ void askPassword(const String &ssid) {
     lv_textarea_set_password_show_time(pwField, 0);  // no delayed redraws
     lv_obj_set_style_anim_time(pwField, 0, LV_PART_CURSOR);
     lv_obj_add_event_cb(pwField, onPwConnect, LV_EVENT_READY, nullptr);
-    pwShow = button(pwDialog, "Show password", onPwShow);
-    button(pwDialog, LV_SYMBOL_WIFI "  Connect", onPwConnect);
-    button(pwDialog, "Cancel", onPwCancel);
+    lv_obj_t *hint = ui::note(pwDialog, "Enter connects, Sym + Backspace cancels.");
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+    pwShow = button(pwDialog, "Show password", onPwShow);  // touch only: keys type into the field
+    lv_group_remove_obj(pwShow);
+    lv_group_remove_obj(button(pwDialog, LV_SYMBOL_WIFI "  Connect", onPwConnect));
+    lv_group_remove_obj(button(pwDialog, "Cancel", onPwCancel));
     lv_group_focus_obj(pwField);
-    lv_obj_add_state(pwField, LV_STATE_FOCUSED);
     display::requestClean();
 }
 
@@ -338,6 +347,15 @@ void onWifiRow(lv_event_t *) {
     if (features::enabled(features::Wifi)) showWifi();  // off: nothing to choose from
 }
 
+const char *help() {
+    if (onWifiPage)
+        return "Space / Backspace\tMove\nEnter\tConnect to the network\nSym + Backspace\tBack";
+    if (onInfoPage) return "Space / Backspace\tTurn the page\nSym + Backspace\tBack";
+    return "Space / Backspace\tMove\nEnter\tSwitch on/off, open a list\n"
+           "In a list\tSpace / Backspace choose, Enter picks,\n\tSym + Backspace leaves it unchanged\n"
+           "Wi-Fi line\tEnter: choose a network\nSym + Backspace\tBack";
+}
+
 bool onBack() {
     if (pwDialog) {
         closePassword();
@@ -366,6 +384,7 @@ void buildSettings(lv_obj_t *content) {
     net::acquire();  // Wi-Fi up while Settings is open (status, network list, SD card over Wi-Fi)
     lv_obj_add_event_cb(content, onDeleted, LV_EVENT_DELETE, nullptr);
     shell::setBackHandler(onBack);
+    shell::setHelp(help);
     showMain();
 }
 
@@ -378,8 +397,19 @@ void showMain() {
     lv_obj_t *content = root;
     ui::section(content, "Connections");
     {
-        // Tapping the row (not the switch) opens the network picker.
+        // Tapping the row (not the switch) opens the network picker. For
+        // keys the row comes first: Enter on it opens the picker, on the
+        // switch below it turns Wi-Fi on or off.
         lv_obj_t *row = addSwitch(content, features::Wifi, &wifiRowStatus);
+        lv_obj_t *sw = lv_obj_get_child(row, 0);
+        lv_group_remove_obj(sw);
+        lv_group_add_obj(input::group(), row);
+        lv_group_add_obj(input::group(), sw);
+        for (lv_style_selector_t st : {LV_STATE_FOCUSED, LV_STATE_FOCUS_KEY}) {  // see display_port
+            lv_obj_set_style_outline_width(row, 3, st);
+            lv_obj_set_style_outline_color(row, lv_color_black(), st);
+            lv_obj_set_style_outline_pad(row, 0, st);
+        }
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_color(row, lv_color_white(), LV_STATE_PRESSED);
         lv_obj_set_style_text_color(row, lv_color_black(), LV_STATE_PRESSED);
@@ -416,10 +446,12 @@ void showMain() {
     }
 
     ui::section(content, "Touch");
+    addSwitch(content, features::Touch);
     {
         int dx, dy;
         input::touchOffset(dx, dy);
-        lv_obj_t *b = lv_btn_create(content);
+        lv_obj_t *b = calibrateButton = lv_btn_create(content);
+        if (!features::enabled(features::Touch)) lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_width(b, LV_PCT(100));
         lv_obj_add_event_cb(b, onCalibrate, LV_EVENT_CLICKED, nullptr);
         ui::ignoreDrags(b);

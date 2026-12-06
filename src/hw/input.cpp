@@ -35,6 +35,12 @@ static const char kSymbols[KB_ROWS][KB_COLS] = {
 // Modifiers are sticky: press one, then the key. Pressing it again cancels.
 static uint8_t modifiers = 0;  // bit 0 Shift, 1 Sym, 2 Alt
 static uint8_t shiftsHeld = 0;  // Shift keys physically down (there are two)
+// Sym acts on release: a long hold is the keyboard light instead, and a key
+// pressed while Sym is down gets Sym (and Sym isn't left on afterwards).
+constexpr uint32_t kSymHoldMs = 600;
+static bool symDown = false, symUsed = false;
+static uint32_t symDownAt = 0;
+static int heldKey = -1;  // the last non-modifier key, while it is down
 
 static char altKey(char normal) {
     switch (normal) {
@@ -66,6 +72,10 @@ bool beginKeyboard() {
 
 char pollKeyboard(Print &out) {
     if (!keypadOk) return 0;
+    if (symDown && !symUsed && millis() - symDownAt >= kSymHoldMs) {  // fires while Sym is still held
+        symUsed = true;
+        return kKeyLight;
+    }
     // Interrupt driven: the TCA8418 pulls INT (GPIO 15) low while events wait
     // in its FIFO, so the bus is only used when a key changed. A check once a
     // second regardless is a safety net (costs one read).
@@ -84,33 +94,64 @@ char pollKeyboard(Print &out) {
         const char base = kNormal[row][col];
         out.printf("key %s r%u c%u\n", down ? "down" : "up  ", row, col);
         if (base == kShift) {
-            if (down) shiftsHeld++;
-            else if (shiftsHeld) shiftsHeld--;
-        }
-        if (!down) continue;
-        if (base == kShift || base == kSym || base == kAlt) {
-            modifiers ^= base == kShift ? 1 : base == kSym ? 2 : 4;
-            pressed = kKeyModifier;  // still counts as a key (wakes the screen)
+            if (!down) {
+                if (shiftsHeld) shiftsHeld--;
+            } else if (++shiftsHeld == 2) {  // both Shift keys: the cheat sheet
+                modifiers = 0;
+                pressed = kKeyHelp;
+            } else {
+                modifiers ^= 1;
+                pressed = kKeyModifier;  // still counts as a key (wakes the screen)
+            }
             continue;
         }
+        if (base == kSym) {
+            if (down) {
+                symDown = true;
+                symUsed = false;
+                symDownAt = millis();
+            } else if (symDown) {
+                symDown = false;
+                if (!symUsed) {
+                    modifiers ^= 2;
+                    pressed = kKeyModifier;
+                }
+            }
+            continue;
+        }
+        if (!down) {
+            if (idx == heldKey) heldKey = -1;
+            continue;
+        }
+        if (base == kAlt) {
+            modifiers ^= 4;
+            pressed = kKeyModifier;
+            continue;
+        }
+        heldKey = idx;
+        const bool sym = (modifiers & 2) || symDown;
+        if (symDown) symUsed = true;
         char c;
         if (modifiers & 4) {
             c = altKey(base);
-        } else if (modifiers & 2) {
-            c = kSymbols[row][col];
+        } else if (sym) {
+            c = base == kKeyEnter ? kKeySave : base == kKeyBackspace ? kKeyCancel : kSymbols[row][col];
         } else if (modifiers & 1) {
             c = kShifted[row][col];
         } else {
             c = base;
         }
         if (c == kMic) c = kKeyMic;
-        if (shiftsHeld && base == ' ') c = kKeyLight;  // Shift and Space held together
         modifiers = 0;
-        pressed = c ? c : kKeyModifier;
+        pressed = c ? c : kKeyOther;
     }
     keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);  // release INT (every cause, so it can't stay low)
     return pressed;
 }
+
+bool keyHeld() { return heldKey >= 0; }
+
+uint8_t keyboardModifiers() { return modifiers; }
 
 char symbolFor(char c) {
     if (c == kKeyMic) return '0';
@@ -126,6 +167,8 @@ char symbolFor(char c) {
 void clearKeyboard() {
     modifiers = 0;
     shiftsHeld = 0;
+    symDown = false;
+    heldKey = -1;
     if (!keypadOk) return;
     keypad.flush();
     keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);

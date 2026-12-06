@@ -2,16 +2,22 @@
 
 #include <Preferences.h>
 
+#include "board.h"
+#include "display_port.h"
 #include "features.h"
 #include "hw/hw.h"
+#include "shell.h"
 
 namespace os::input {
 
 namespace {
 
+constexpr uint8_t kLightOn = 160;  // keyboard light level (as features.cpp)
+
 lv_indev_drv_t touchDrv, keyDrv;
-lv_group_t *defaultGroup = nullptr;
+lv_indev_t *touchIndev = nullptr;
 lv_indev_t *keyIndev = nullptr;
+lv_group_t *keyGroup = nullptr;  // the focus group keys go to
 lv_obj_t *pressedOn = nullptr;  // what had the focus when the key went down
 
 // Touch: the CST328 reports while a finger is down; a short gap between
@@ -41,13 +47,15 @@ void readTouch(lv_indev_drv_t *, lv_indev_data_t *data) {
     data->state = millis() - lastTouchMs < 60 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
-// Keyboard: each key press is reported to LVGL as press, then release.
+// Keyboard. A key stays pressed for LVGL while it is held, so LVGL repeats
+// it (Space and Backspace move the focus again and again).
 class NullPrint : public Print {
     size_t write(uint8_t) override { return 1; }
 } quiet;
 
 uint32_t pendingKey = 0;
 bool keyDown = false;
+char queued = 0;  // a key that came while another was still down
 
 uint32_t translate(char c) {
     switch (c) {
@@ -62,41 +70,167 @@ uint32_t translate(char c) {
     }
 }
 
-void readKeys(lv_indev_drv_t *, lv_indev_data_t *data) {
-    if (keyDown) {  // release the key reported last time
-        data->key = pendingKey;
-        data->state = LV_INDEV_STATE_RELEASED;
-        keyDown = false;
-        // The key changed the page (Enter saved a form): the focus moved to
-        // something else, which must not get this release as a click.
-        if (defaultGroup && lv_group_get_focused(defaultGroup) != pressedOn) lv_indev_wait_release(keyIndev);
+// Modifier feedback: a badge in the corner while one waits for its key, and
+// one short blink of the keyboard light on every press (the light itself
+// stays as it was).
+lv_obj_t *badge = nullptr;
+
+void showModifiers() {
+    const uint8_t m = hw::keyboardModifiers();
+    if (!badge) {
+        if (!m) return;
+        badge = lv_label_create(lv_layer_top());
+        lv_obj_set_style_text_font(badge, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(badge, lv_color_black(), 0);
+        lv_obj_set_style_text_color(badge, lv_color_white(), 0);
+        lv_obj_set_style_pad_hor(badge, 6, 0);
+        lv_obj_set_style_pad_ver(badge, 2, 0);
+        lv_obj_set_style_radius(badge, 4, 0);
+        lv_obj_align(badge, LV_ALIGN_BOTTOM_RIGHT, -2, -2);
+    }
+    if (!m) {
+        lv_obj_add_flag(badge, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    char c = hw::pollKeyboard(quiet);
-    if (c) lv_disp_trig_activity(nullptr);  // modifiers too: they keep the screen awake
-    if (c == hw::kKeyLight) {  // Shift and Space together: the keyboard light, as the Settings switch
-        features::set(features::KeyBacklight, !features::enabled(features::KeyBacklight));
-        c = 0;
+    lv_label_set_text(badge, m & 4 ? "ALT" : m & 2 ? "SYM" : "SHIFT");
+    lv_obj_clear_flag(badge, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(badge);
+}
+
+void endBlink(lv_timer_t *) {
+    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? kLightOn : 0);
+}
+
+void blink() {
+    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? 0 : kLightOn);
+    lv_timer_t *t = lv_timer_create(endBlink, 150, nullptr);
+    lv_timer_set_repeat_count(t, 1);
+}
+
+// Moving the selection leaves a faint trace where the frame was: once the
+// keys have been still for a moment, the panel gets one more drive.
+lv_timer_t *touchUpTimer = nullptr;
+
+void onTouchUp(lv_timer_t *t) {
+    lv_timer_pause(t);
+    display::touchUp();
+}
+
+void touchUpSoon() {
+    if (!touchUpTimer) touchUpTimer = lv_timer_create(onTouchUp, 900, nullptr);
+    lv_timer_reset(touchUpTimer);
+    lv_timer_resume(touchUpTimer);
+}
+
+bool isTextarea(lv_obj_t *o) { return o && lv_obj_check_type(o, &lv_textarea_class); }
+bool isOpenDropdown(lv_obj_t *o) {
+    return o && lv_obj_check_type(o, &lv_dropdown_class) && lv_dropdown_is_open(o);
+}
+
+// The rule (KEYBOARD.md). Returns the LVGL key to press, or 0 when the key
+// was used here.
+uint32_t route(char c) {
+    lv_group_t *g = keyGroup;
+    lv_obj_t *focused = g ? lv_group_get_focused(g) : nullptr;
+    const bool menuField = ui::isMenuField(focused);
+    const bool typing = isTextarea(focused) && (!menuField || lv_group_get_editing(g));
+    switch (c) {
+        case hw::kKeyModifier:
+            blink();
+            return 0;
+        case hw::kKeyOther:
+            return 0;
+        case hw::kKeyLight:  // as the Settings switch
+            features::set(features::KeyBacklight, !features::enabled(features::KeyBacklight));
+            return 0;
+        case hw::kKeyHelp:
+            shell::help();
+            return 0;
+        case hw::kKeyCancel:
+            if (isOpenDropdown(focused)) return LV_KEY_ESC;  // closes it unchanged
+            if (menuField && typing) {
+                lv_textarea_set_text(focused, "");
+                lv_group_set_editing(g, false);
+                return 0;
+            }
+            shell::cancel();
+            return 0;
+        case hw::kKeySave:
+            if (shell::save()) return 0;
+            c = hw::kKeyEnter;
+            break;
+        default:
+            break;
     }
-    // Fields that take only some characters (digits for times, dates, phone
-    // numbers): a key that isn't accepted types its Sym-layer character
-    // instead, so digits need no Sym.
-    lv_obj_t *focused = defaultGroup ? lv_group_get_focused(defaultGroup) : nullptr;
-    if (c && focused && lv_obj_check_type(focused, &lv_textarea_class)) {
+    if (typing) {
+        if (menuField && c == hw::kKeyEnter) lv_group_set_editing(g, false);  // the field still gets Enter
+        // Fields that take only some characters (digits for go to %): a
+        // key that isn't accepted types its Sym-layer character instead,
+        // so digits need no Sym.
         const char *accepted = lv_textarea_get_accepted_chars(focused);
         if (accepted && (c >= 0x20 || c == hw::kKeyMic) && !strchr(accepted, c)) {
             const char s = hw::symbolFor(c);
             if (s && strchr(accepted, s)) c = s;
         }
+        return translate(c);
     }
-    uint32_t k = translate(c);
-    // Keys go only to the page on screen: the Reader stays alive under Notes
-    // and Settings, and its objects are in the same focus group.
-    if (k && (!focused || (lv_obj_get_screen(focused) != lv_scr_act() &&
-                           lv_obj_get_screen(focused) != lv_layer_top())))
-        k = 0;
+    if (shell::key(c)) return 0;
+    if (!focused && !ui::modalOpen() && (c == ' ' || c == hw::kKeyBackspace)) {  // nothing to select: turn the page
+        shell::turnPage(c == ' ' ? 1 : -1);
+        return 0;
+    }
+    const bool open = isOpenDropdown(focused);
+    switch (c) {
+        case ' ':
+        case hw::kKeyDown:
+            return open ? LV_KEY_DOWN : LV_KEY_NEXT;
+        case hw::kKeyBackspace:
+        case hw::kKeyUp:
+            return open ? LV_KEY_UP : LV_KEY_PREV;
+        case hw::kKeyEnter:
+            if (menuField) {  // start typing in it
+                lv_group_set_editing(g, true);
+                return 0;
+            }
+            return LV_KEY_ENTER;
+        default:
+            return translate(c);
+    }
+}
+
+void readKeys(lv_indev_drv_t *, lv_indev_data_t *data) {
+    char c = queued ? queued : hw::pollKeyboard(quiet);
+    queued = 0;
+    if (keyDown) {
+        if (!c && hw::keyHeld()) {  // still held: LVGL repeats it
+            if (pendingKey == LV_KEY_NEXT || pendingKey == LV_KEY_PREV || pendingKey == LV_KEY_UP ||
+                pendingKey == LV_KEY_DOWN)
+                touchUpSoon();  // after the last repeat
+            data->key = pendingKey;
+            data->state = LV_INDEV_STATE_PRESSED;
+            return;
+        }
+        queued = c;
+        data->key = pendingKey;
+        data->state = LV_INDEV_STATE_RELEASED;
+        keyDown = false;
+        // The key changed the page (Enter saved a form): the focus moved to
+        // something else, which must not get this release as a click.
+        lv_group_t *g = keyGroup;
+        if (!g || lv_group_get_focused(g) != pressedOn) lv_indev_wait_release(keyIndev);
+        return;
+    }
+    uint32_t k = 0;
+    if (c) {
+        lv_disp_trig_activity(nullptr);  // modifiers too: they keep the screen awake
+        k = route(c);
+        showModifiers();
+        if (k == LV_KEY_NEXT || k == LV_KEY_PREV || k == LV_KEY_UP || k == LV_KEY_DOWN) touchUpSoon();
+    }
     if (k) {
-        pressedOn = focused;
+        lv_group_t *g = keyGroup;
+        pressedOn = g ? lv_group_get_focused(g) : nullptr;
         pendingKey = k;
         keyDown = true;
         data->key = k;
@@ -119,17 +253,21 @@ void begin() {
     lv_indev_drv_init(&touchDrv);
     touchDrv.type = LV_INDEV_TYPE_POINTER;
     touchDrv.read_cb = readTouch;
-    lv_indev_drv_register(&touchDrv);
+    touchIndev = lv_indev_drv_register(&touchDrv);
 
-    defaultGroup = lv_group_create();
-    lv_group_set_default(defaultGroup);
     lv_indev_drv_init(&keyDrv);
     keyDrv.type = LV_INDEV_TYPE_KEYPAD;
     keyDrv.read_cb = readKeys;
+    keyDrv.long_press_time = 500;         // held this long, a key starts repeating
+    keyDrv.long_press_repeat_time = 250;  // e-paper can't show faster
     keyIndev = lv_indev_drv_register(&keyDrv);
-    lv_indev_set_group(keyIndev, defaultGroup);
+    if (keyGroup) lv_indev_set_group(keyIndev, keyGroup);
 }
 
+
+void enableTouch(bool on) {
+    if (touchIndev) lv_indev_enable(touchIndev, on);
+}
 
 void setTouchOffset(int dx, int dy) {
     offX = dx;
@@ -151,6 +289,12 @@ void lastRawTouch(int &x, int &y) {
     y = rawY;
 }
 
-lv_group_t *group() { return defaultGroup; }
+void setGroup(lv_group_t *g) {
+    keyGroup = g;
+    lv_group_set_default(g);
+    if (keyIndev) lv_indev_set_group(keyIndev, g);
+}
+
+lv_group_t *group() { return keyGroup; }
 
 }  // namespace os::input

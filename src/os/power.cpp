@@ -314,7 +314,8 @@ namespace {
 lv_obj_t *menu = nullptr;
 
 void closeMenu() {
-    if (menu) lv_obj_del_async(menu);
+    if (!menu) return;
+    ui::closeModal(menu);
     menu = nullptr;
     display::requestClean();  // overlay gone: redraw what was under it cleanly
 }
@@ -330,7 +331,7 @@ void onOff(lv_event_t *) {
 }
 void onCancel(lv_event_t *) { closeMenu(); }
 
-void menuButton(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
+lv_obj_t *menuButton(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
     lv_obj_t *b = lv_btn_create(parent);
     lv_obj_set_size(b, LV_PCT(100), 46);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
@@ -338,6 +339,7 @@ void menuButton(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
     lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
     lv_label_set_text(l, text);
     lv_obj_center(l);
+    return b;
 }
 
 }  // namespace
@@ -353,10 +355,11 @@ void showMenu() {
     lv_obj_set_style_pad_all(menu, 10, 0);
     lv_obj_set_style_pad_gap(menu, 8, 0);
     lv_obj_set_flex_flow(menu, LV_FLEX_FLOW_COLUMN);
+    ui::pushModal(menu, closeMenu);  // keys: Space moves, Enter picks, Sym + Backspace cancels
     menuButton(menu, LV_SYMBOL_EYE_CLOSE "  Sleep", onSleep);
     menuButton(menu, LV_SYMBOL_REFRESH "  Restart", onRestart);
     menuButton(menu, LV_SYMBOL_POWER "  Power off", onOff);
-    menuButton(menu, "Cancel", onCancel);
+    lv_group_focus_obj(menuButton(menu, "Cancel", onCancel));  // nothing happens by mistake
     display::requestClean();  // an overlay over the whole screen: one clean refresh
 }
 

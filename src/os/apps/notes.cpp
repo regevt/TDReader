@@ -122,6 +122,7 @@ void resetPage() {
     lv_obj_set_style_pad_hor(b, 10, 0);
     lv_obj_set_style_radius(b, 6, 0);
     lv_obj_add_event_cb(b, onBackButton, LV_EVENT_CLICKED, nullptr);
+    lv_group_remove_obj(b);  // keys: Sym + Backspace
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, LV_SYMBOL_LEFT " Back");
     lv_obj_center(l);
@@ -168,7 +169,7 @@ lv_obj_t *dialogMsg = nullptr;
 String target;
 
 void closeDialog() {
-    if (dialog) lv_obj_del_async(dialog);
+    ui::closeModal(dialog);
     dialog = nullptr;
     nameField = nullptr;
     dialogMsg = nullptr;
@@ -183,13 +184,14 @@ lv_obj_t *dialogText(const char *text) {
     return l;
 }
 
-void dialogButton(const char *text, lv_event_cb_t cb) {
+lv_obj_t *dialogButton(const char *text, lv_event_cb_t cb) {
     lv_obj_t *b = lv_btn_create(dialog);
     lv_obj_set_size(b, LV_PCT(100), 38);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, text);
     lv_obj_center(l);
+    return b;
 }
 
 void newDialog() {
@@ -203,6 +205,7 @@ void newDialog() {
         lv_obj_set_style_pad_all(dialog, 10, 0);
         lv_obj_set_style_pad_gap(dialog, 8, 0);
         lv_obj_set_flex_flow(dialog, LV_FLEX_FLOW_COLUMN);
+        ui::pushModal(dialog, closeDialog);
     }
     lv_obj_center(dialog);
     nameField = nullptr;
@@ -212,18 +215,21 @@ void newDialog() {
 
 void onCancel(lv_event_t *) { closeDialog(); }
 
-void onConfirmDelete(lv_event_t *) {
+void deleteTarget() {
     SD.remove(target);
     Serial.printf("notes: deleted %s\n", target.c_str());
-    closeDialog();
     showList();
 }
 
+void askDelete() {
+    static String q;
+    q = "Delete \"" + nameOf(target) + "\"?";
+    ui::confirm(q.c_str(), deleteTarget);
+}
+
 void onDelete(lv_event_t *) {
-    newDialog();
-    dialogText(("Delete \"" + nameOf(target) + "\"?").c_str());
-    dialogButton(LV_SYMBOL_TRASH "  Delete", onConfirmDelete);
-    dialogButton("Cancel", onCancel);
+    closeDialog();
+    askDelete();
 }
 
 void onSaveName(lv_event_t *) {
@@ -262,15 +268,15 @@ void onRename(lv_event_t *) {
     lv_obj_set_style_anim_time(nameField, 0, LV_PART_CURSOR);  // no blinking: each blink is a refresh
     lv_obj_add_event_cb(nameField, onSaveName, LV_EVENT_READY, nullptr);  // Enter
     lv_group_focus_obj(nameField);
-    lv_obj_add_state(nameField, LV_STATE_FOCUSED);
-    dialogMsg = dialogText("Type on the keyboard, Enter to save.");
+    dialogMsg = dialogText("Enter saves, Sym + Backspace cancels.");
     lv_obj_set_style_text_font(dialogMsg, &lv_font_montserrat_14, 0);
-    dialogButton(LV_SYMBOL_OK "  Save", onSaveName);
-    dialogButton("Cancel", onCancel);
+    lv_group_remove_obj(dialogButton(LV_SYMBOL_OK "  Save", onSaveName));  // touch: keys as above
+    lv_group_remove_obj(dialogButton("Cancel", onCancel));
 }
 
 void onHold(lv_event_t *e) {
-    if (dialog) return;
+    lv_indev_t *indev = lv_indev_get_act();
+    if (dialog || !indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;  // keys: R and D
     lv_indev_wait_release(lv_indev_get_act());  // the release is not also a click
     target = *(String *)lv_event_get_user_data(e);
     newDialog();
@@ -326,6 +332,7 @@ void showList() {
     lv_obj_center(al);
 
     char when[16];
+    lv_obj_t *select = nullptr;  // the note just edited
     for (const Note &n : notes) {
         lv_obj_t *b = lv_btn_create(root);
         lv_obj_set_size(b, LV_PCT(100), LV_SIZE_CONTENT);
@@ -353,9 +360,21 @@ void showList() {
         lv_obj_add_event_cb(b, onOpen, LV_EVENT_CLICKED, path);
         lv_obj_add_event_cb(b, onHold, LV_EVENT_LONG_PRESSED, path);
         lv_obj_add_event_cb(b, freeRowPath, LV_EVENT_DELETE, path);
+        lv_obj_set_user_data(b, path);
+        if (n.path == editing) select = b;
     }
     if (notes.empty()) ui::note(root, "No notes yet.");
-    else ui::note(root, "Hold a note to rename or delete it.");
+    else ui::note(root, "Hold a note (or press R or D) to rename or delete it.");
+    if (select) {
+        lv_obj_update_layout(root);  // positions, for the page turn
+        lv_group_focus_obj(select);
+    }
+}
+
+// The note selected in the list, if any.
+const String *selectedNote() {
+    lv_obj_t *f = lv_group_get_focused(input::group());
+    return f && lv_obj_get_parent(f) == root ? (const String *)lv_obj_get_user_data(f) : nullptr;
 }
 
 // ---------------------------------------------------------------- editor
@@ -384,8 +403,56 @@ void openNote(const String &path) {
     lv_obj_set_scrollbar_mode(editor, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(editor, onEditorDeleted, LV_EVENT_DELETE, nullptr);
     lv_group_focus_obj(editor);
-    lv_obj_add_state(editor, LV_STATE_FOCUSED);
     lv_textarea_set_cursor_pos(editor, LV_TEXTAREA_CURSOR_LAST);
+}
+
+bool changed() {
+    if (!editor) return false;
+    String text = lv_textarea_get_text(editor);
+    if (editing.length()) return text != loadedText;
+    text.trim();
+    return !text.isEmpty();
+}
+
+void closeEditor() { showList(); }  // resetPage() drops the editor first: nothing is saved
+
+// Sym + Enter in a note: save it and go back to the list.
+bool onSave() {
+    if (!editor) return false;
+    saveIfChanged();
+    showList();
+    return true;
+}
+
+// Sym + Backspace in a note: leave without saving (asking first if it changed).
+bool onCancelKey() {
+    if (!editor) return false;
+    if (changed()) ui::confirm("Discard changes?", closeEditor);
+    else showList();
+    return true;
+}
+
+bool onKey(char c) {
+    if (editor) return false;
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    if (c == 'n') {
+        openNote("");
+        return true;
+    }
+    const String *path = selectedNote();
+    if (!path || (c != 'r' && c != 'd')) return false;
+    target = *path;
+    if (c == 'r') onRename(nullptr);
+    else askDelete();
+    return true;
+}
+
+const char *help() {
+    if (editor)
+        return "Type\tThe first line names the note\nSym + Enter\tSave and close\n"
+               "Sym + Backspace\tClose without saving";
+    return "Space / Backspace\tMove\nEnter\tOpen\nN\tNew note\nR\tRename\nD\tDelete\n"
+           "Sym + Backspace\tBack";
 }
 
 // Back: close the box; from a note, save and show the list; else the Reader.
@@ -414,6 +481,11 @@ void buildNotes(lv_obj_t *content) {
     root = content;
     lv_obj_add_event_cb(content, onDeleted, LV_EVENT_DELETE, nullptr);
     shell::setBackHandler(onBack);
+    shell::setKeyHandler(onKey);
+    shell::setSaveHandler(onSave);
+    shell::setCancelHandler(onCancelKey);
+    shell::setHelp(help);
+    editing = "";
     showList();
 }
 

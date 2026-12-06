@@ -463,6 +463,13 @@ void prepareFrame(const uint8_t *frame) {
     prepared = frame;
 }
 
+void touchUpAll() {
+    if (cfg.mode != Mode::Active) return;
+    memset(age, 0, sizeof(age));
+    memset(byteBusy, 1, sizeof(byteBusy));
+    prepared = nullptr;  // its drive plane is out of date
+}
+
 void beginFrame(const uint8_t *frame, FrameTiming &t) {
     t.drivenPixels = kPixels;
     t.prepUs = 0;
