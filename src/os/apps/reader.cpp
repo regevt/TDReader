@@ -1,0 +1,758 @@
+// Reader: EPUB and TXT books from /Books on the SD card (see os/book.h).
+//
+// Library -> (preparing, once per book) -> reading. Pages are laid out here,
+// line by line with the book font's real widths, so every page is exactly
+// one screen; the page starts are cached per text size. Every page turn is a
+// clean (full) refresh, so no ghosting builds up.
+//
+// Next page: swipe left/up, tap the right third, Space, Enter, arrow
+// right/down. Previous: swipe right/down, tap the left third, Backspace,
+// arrow left/up. Tap the middle (or M): menu; a tap outside it, or Enter
+// with nothing typed, closes it. "< Library" at the top goes back to the library.
+#include <Preferences.h>
+#include <SD.h>
+
+#include <algorithm>
+#include <memory>
+
+#include "apps.h"
+#include "hw/hw.h"
+#include "os/book.h"
+#include "os/display_port.h"
+#include "os/input_port.h"
+#include "os/power.h"
+#include "os/storage.h"
+
+extern "C" {
+LV_FONT_DECLARE(book_serif_15)
+LV_FONT_DECLARE(book_serif_18)
+LV_FONT_DECLARE(book_serif_22)
+}
+
+namespace os::apps {
+
+namespace {
+
+const lv_font_t *const kFonts[] = {&book_serif_15, &book_serif_18, &book_serif_22};
+constexpr int kSizes = 3;
+constexpr int kIndentSpaces = 3;
+constexpr uint32_t kPagesMagic = 0x31474150;  // "PAG1"
+
+enum class View : uint8_t { Library, Preparing, Reading, Chapters } view = View::Library;
+
+lv_obj_t *root = nullptr;
+lv_timer_t *timer = nullptr;
+String file;  // the open book
+std::unique_ptr<book::Text> text;
+std::unique_ptr<book::Converter> converter;
+
+// ---------------------------------------------------------------- layout
+
+struct Layout {
+    const lv_font_t *font = nullptr;
+    int sizeIndex = 1;
+    int width = 0;      // text width in px
+    int maxLines = 0;
+    int spaceW = 0;
+    int indent = 0;
+    uint16_t w[0x180];  // glyph widths for the common range
+} L;
+
+std::vector<uint32_t> pages;  // page start offsets (complete once paginated)
+uint32_t paginatePos = 0;     // where pagination continues (paginating while < text->len)
+bool paginating = false;
+int page = 0;
+uint32_t resumeAt = 0;  // offset to show once pages are ready
+
+lv_obj_t *pageObj = nullptr, *pageLabel = nullptr;
+lv_obj_t *status = nullptr;  // preparing: progress text
+lv_obj_t *menu = nullptr, *gotoField = nullptr;
+uint32_t lastStatusMs = 0;
+constexpr lv_coord_t kHeaderH = 30;  // library and reading: battery, Notes, Settings
+lv_obj_t *batteryLabel = nullptr;
+lv_timer_t *batteryTimer = nullptr;
+
+int sizeIndex() {
+    Preferences p;
+    p.begin("reader", true);
+    const int s = p.getInt("size", 1);
+    p.end();
+    return std::min(std::max(s, 0), kSizes - 1);
+}
+
+void saveSizeIndex(int s) {
+    Preferences p;
+    p.begin("reader", false);
+    p.putInt("size", s);
+    p.end();
+}
+
+uint32_t decode(const char *t, uint32_t n, uint32_t &i) {
+    const uint8_t c = t[i++];
+    if (c < 0x80) return c;
+    const int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    uint32_t cp = c & (0x3F >> more);
+    for (int k = 0; k < more && i < n; k++) cp = (cp << 6) | (t[i++] & 0x3F);
+    return cp;
+}
+
+int charW(uint32_t cp) { return cp < 0x180 ? L.w[cp] : lv_font_get_glyph_width(L.font, cp, 0); }
+
+// Room under the header (and the gap after it).
+lv_coord_t bodyHeight() { return lv_obj_get_content_height(root) - kHeaderH - lv_obj_get_style_pad_row(root, 0); }
+
+// Text area: everything under the header (no footer: progress is in the library).
+void setupLayout(int s) {
+    L.sizeIndex = s;
+    L.font = kFonts[s];
+    for (uint32_t cp = 0; cp < 0x180; cp++) L.w[cp] = cp < 0x20 ? 0 : lv_font_get_glyph_width(L.font, cp, 0);
+    L.spaceW = L.w[' '];
+    L.indent = kIndentSpaces * L.spaceW;
+    const lv_coord_t w = lv_obj_get_content_width(root);
+    const lv_coord_t h = bodyHeight();
+    L.width = w - 4;  // slack: the label must never wrap a line itself
+    L.maxLines = std::max(1, (int)(h / lv_font_get_line_height(L.font)));
+}
+
+// Is the paragraph that contains `pos` a heading?
+bool inHeading(uint32_t pos) {
+    const char *t = text->data;
+    while (pos > 0 && t[pos - 1] != '\n') pos--;
+    return t[pos] == '\x01';
+}
+
+// Lays out one page starting at `pos`; returns where the next one starts.
+// With `out`, also builds the page's text (lines joined by \n).
+uint32_t layoutPage(uint32_t pos, String *out) {
+    const char *t = text->data;
+    const uint32_t n = text->len;
+    int lines = 0;
+    bool heading = pos < n && inHeading(pos);
+    while (lines < L.maxLines && pos < n) {
+        const bool paraStart = pos == 0 || t[pos - 1] == '\n';
+        if (paraStart) {
+            heading = t[pos] == '\x01';
+            if (heading) {
+                if (lines > 0) {  // a blank line before a heading
+                    if (lines + 2 > L.maxLines) break;
+                    if (out) *out += '\n';
+                    lines++;
+                }
+                pos++;
+            }
+        }
+        // One line: as many words as fit.
+        const uint32_t start = pos;
+        int x = paraStart && !heading ? L.indent : 0;
+        uint32_t end = pos, p = pos;
+        bool any = false;
+        while (p < n && t[p] != '\n') {
+            uint32_t q = p;
+            int w = 0;
+            while (q < n && t[q] != ' ' && t[q] != '\n') w += charW(decode(t, n, q));
+            const int need = (any ? L.spaceW : 0) + w;
+            if (x + need <= L.width) {
+                x += need;
+                any = true;
+                end = p = q;
+                if (p < n && t[p] == ' ') p++;
+                continue;
+            }
+            if (!any) {  // one word wider than the line: break it
+                q = p;
+                w = 0;
+                while (q < n && t[q] != ' ' && t[q] != '\n') {
+                    uint32_t i = q;
+                    const int cw = charW(decode(t, n, i));
+                    if (x + w + cw > L.width && q > p) break;
+                    w += cw;
+                    q = i;
+                }
+                end = p = q;
+            }
+            break;
+        }
+        if (p == start && p < n && t[p] != '\n') end = p = start + 1;  // always move on
+        if (out) {
+            if (paraStart && !heading) out->concat("   ");
+            for (uint32_t i = start; i < end; i++) *out += t[i];
+            *out += '\n';
+        }
+        lines++;
+        const bool paraEnd = p >= n || t[p] == '\n';
+        pos = paraEnd && p < n ? p + 1 : p;
+        if (paraEnd && heading && lines < L.maxLines && pos < n) {  // and a blank line after
+            if (out) *out += '\n';
+            lines++;
+        }
+    }
+    return pos;
+}
+
+String pagesPath() { return book::cachePath(file, ("p" + String(L.sizeIndex)).c_str()); }
+
+bool loadPages() {
+    File f = SD.exists(pagesPath()) ? SD.open(pagesPath()) : File();
+    if (!f) return false;
+    uint32_t hdr[4];
+    bool ok = f.read((uint8_t *)hdr, sizeof hdr) == sizeof hdr && hdr[0] == kPagesMagic && hdr[1] == text->len &&
+              hdr[2] == (uint32_t)L.width && hdr[3] == (uint32_t)L.maxLines;
+    if (ok) {
+        const size_t count = (f.size() - sizeof hdr) / 4;
+        pages.resize(count);
+        ok = count > 0 && f.read((uint8_t *)pages.data(), count * 4) == count * 4;
+    }
+    f.close();
+    if (!ok) pages.clear();
+    return ok;
+}
+
+void savePages() {
+    File f = SD.open(pagesPath(), FILE_WRITE);
+    if (!f) return;
+    const uint32_t hdr[4] = {kPagesMagic, text->len, (uint32_t)L.width, (uint32_t)L.maxLines};
+    f.write((const uint8_t *)hdr, sizeof hdr);
+    f.write((const uint8_t *)pages.data(), pages.size() * 4);
+    f.close();
+}
+
+int pageOf(uint32_t offset) {
+    const auto it = std::upper_bound(pages.begin(), pages.end(), offset);
+    return std::max(0, (int)(it - pages.begin()) - 1);
+}
+
+// ---------------------------------------------------------------- views
+
+void showLibrary();
+void showReading();
+void startPagination(uint32_t keepOffset);
+
+void stopTimer() {
+    if (timer) lv_timer_del(timer);
+    timer = nullptr;
+}
+
+void closeMenu() {
+    if (menu) lv_obj_del_async(menu);
+    menu = gotoField = nullptr;
+    if (pageObj) lv_group_focus_obj(pageObj);  // keys turn pages again
+    display::requestClean();
+}
+
+void stopBatteryTimer() {
+    if (batteryTimer) lv_timer_del(batteryTimer);
+    batteryTimer = nullptr;
+    batteryLabel = nullptr;
+}
+
+void resetPage() {
+    stopBatteryTimer();
+    pageObj = pageLabel = status = nullptr;
+    lv_obj_clean(root);
+    lv_obj_scroll_to_y(root, 0, LV_ANIM_OFF);
+    display::requestClean();
+}
+
+void closeBook() {
+    stopTimer();
+    closeMenu();
+    if (text && !pages.empty()) book::savePosition(file, pages[page]);
+    converter.reset();
+    text.reset();
+    pages.clear();
+    paginating = false;
+}
+
+void showStatus(const String &s) {
+    if (status && millis() - lastStatusMs > 700) {
+        lv_label_set_text(status, s.c_str());
+        lastStatusMs = millis();
+    }
+}
+
+void openError(const String &why) {
+    closeBook();
+    showLibrary();
+    ui::note(root, ("Could not open the book: " + why).c_str());
+}
+
+// The work behind "Preparing": conversion steps, then pagination slices.
+void onWork(lv_timer_t *) {
+    power::keepFast();  // conversion and pagination: full CPU speed
+    const uint32_t until = millis() + 40;
+    if (converter) {
+        while (millis() < until) {
+            if (converter->step()) continue;
+            if (!converter->ok()) {
+                openError(converter->error());
+                return;
+            }
+            converter.reset();
+            break;
+        }
+        if (converter) {
+            showStatus("Preparing the book...\n" + String((int)(converter->progress() * 100)) + "%");
+            return;
+        }
+        text.reset(new book::Text);
+        if (!book::load(file, *text)) {
+            openError("can't read the converted text (SD card full?)");
+            return;
+        }
+        startPagination(book::savedPosition(file));
+        return;
+    }
+    if (paginating) {
+        while (paginatePos < text->len && millis() < until) {
+            paginatePos = layoutPage(paginatePos, nullptr);
+            if (paginatePos < text->len) pages.push_back(paginatePos);
+        }
+        if (paginatePos < text->len) {
+            showStatus("Laying out pages...\n" + String((int)((uint64_t)paginatePos * 100 / text->len)) + "%");
+            return;
+        }
+        paginating = false;
+        savePages();
+        stopTimer();
+        page = pageOf(resumeAt);
+        showReading();
+    }
+}
+
+void showPreparing(const char *what) {
+    view = View::Preparing;
+    resetPage();
+    status = lv_label_create(root);
+    lv_obj_set_width(status, LV_PCT(100));
+    lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_top(status, 100, 0);
+    lv_label_set_text(status, what);
+    lastStatusMs = millis();
+    if (!timer) timer = lv_timer_create(onWork, 5, nullptr);
+}
+
+// Pages for the current text size: from the cache, else laid out now.
+void startPagination(uint32_t keepOffset) {
+    resumeAt = keepOffset;
+    setupLayout(sizeIndex());
+    if (loadPages()) {
+        stopTimer();
+        page = pageOf(resumeAt);
+        showReading();
+        return;
+    }
+    pages.assign(1, 0);
+    paginatePos = 0;
+    paginating = true;
+    showPreparing("Laying out pages...");
+}
+
+void openBook(const String &f) {
+    closeBook();
+    file = f;
+    converter.reset(new book::Converter(file));
+    if (!converter->ok()) {
+        const String why = converter->error();
+        converter.reset();
+        openError(why);
+        return;
+    }
+    if (!converter->needed()) {
+        converter.reset();
+        text.reset(new book::Text);
+        if (!book::load(file, *text)) {
+            openError("can't read the converted text");
+            return;
+        }
+        startPagination(book::savedPosition(file));
+        return;
+    }
+    showPreparing("Preparing the book...");
+}
+
+// ---------------------------------------------------------------- reading
+
+String chapterAt(uint32_t offset) {
+    String title;
+    for (const book::Chapter &c : text->chapters) {
+        if (c.offset > offset) break;
+        title = c.title;
+    }
+    return title;
+}
+
+void drawPage() {
+    if (!pageLabel || pages.empty()) return;
+    String s;
+    layoutPage(pages[page], &s);
+    if (s.endsWith("\n")) s.remove(s.length() - 1);
+    lv_label_set_text(pageLabel, s.c_str());
+}
+
+void turn(int by) {
+    const int to = std::min(std::max(page + by, 0), (int)pages.size() - 1);
+    if (to == page) return;
+    page = to;
+    drawPage();
+    book::savePosition(file, pages[page]);
+    display::requestClean();  // every page: a whole new screen of text, no ghosting
+}
+
+void showMenu();
+
+void onPageKey(lv_event_t *e) {
+    const uint32_t k = lv_event_get_key(e);
+    if (menu) return;
+    if (k == LV_KEY_RIGHT || k == LV_KEY_DOWN || k == LV_KEY_ENTER || k == ' ') turn(1);
+    else if (k == LV_KEY_LEFT || k == LV_KEY_UP || k == LV_KEY_BACKSPACE) turn(-1);
+    else if (k == 'm' || k == 'M') showMenu();
+}
+
+void onPageTap(lv_event_t *) {
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER || menu) return;
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+    if (pt.x < LV_HOR_RES / 3) turn(-1);
+    else if (pt.x > LV_HOR_RES * 2 / 3) turn(1);
+    else showMenu();
+}
+
+// "87%", or "87" and a lightning bolt on USB power. Only changed text redraws.
+void updateBattery(lv_timer_t *) {
+    if (!batteryLabel) return;
+    const int pct = hw::batteryPercent();
+    char buf[16];
+    if (pct < 0) snprintf(buf, sizeof buf, "%s", hw::usbPowered() ? LV_SYMBOL_CHARGE : "");
+    else snprintf(buf, sizeof buf, "%d%s", pct, hw::usbPowered() ? " " LV_SYMBOL_CHARGE : "%");
+    if (strcmp(buf, lv_label_get_text(batteryLabel)) != 0) lv_label_set_text(batteryLabel, buf);
+}
+
+void showLibrary();
+void closeBook();
+
+void onSettings(lv_event_t *) { shell::open(settings()); }
+void onLibraryLink(lv_event_t *) {
+    closeBook();
+    showLibrary();
+}
+void onNotes(lv_event_t *) { shell::open(notes()); }
+
+lv_obj_t *headerButton(lv_obj_t *row, const char *symbol, lv_event_cb_t cb) {
+    lv_obj_t *b = lv_btn_create(row);
+    lv_obj_set_size(b, 36, kHeaderH);
+    lv_obj_set_style_radius(b, 6, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_ext_click_area(b, 4);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+    lv_group_remove_obj(b);  // touch only: keys stay with the page (Space, Enter turn pages)
+    lv_obj_t *icon = lv_label_create(b);
+    lv_label_set_text(icon, symbol);
+    lv_obj_center(icon);
+    return b;
+}
+
+// Top of the library and of every page: on the left a title, or with
+// `link` a tappable "< Library"; on the right the battery level, then small
+// Notes and Settings buttons.
+void addHeader(const char *title, const lv_font_t *font, lv_event_cb_t link = nullptr) {
+    lv_obj_t *row = lv_obj_create(root);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), kHeaderH);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *gear = headerButton(row, LV_SYMBOL_SETTINGS, onSettings);
+    lv_obj_align(gear, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_t *pen = headerButton(row, LV_SYMBOL_EDIT, onNotes);
+    lv_obj_align_to(pen, gear, LV_ALIGN_OUT_LEFT_MID, -6, 0);
+
+    batteryLabel = lv_label_create(row);
+    lv_obj_set_style_text_font(batteryLabel, &lv_font_montserrat_16, 0);
+    lv_label_set_text(batteryLabel, "");
+    updateBattery(nullptr);
+    lv_obj_align_to(batteryLabel, pen, LV_ALIGN_OUT_LEFT_MID, -8, 0);
+    batteryTimer = lv_timer_create(updateBattery, 30000, nullptr);
+
+    lv_obj_t *t = lv_label_create(row);
+    lv_obj_set_style_text_font(t, font, 0);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(t, LV_HOR_RES - 16 - 2 * 36 - 6 - 60);  // up to the battery level
+    lv_label_set_text(t, title);
+    lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, 0);
+    if (link) {
+        lv_obj_set_width(t, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_decor(t, LV_TEXT_DECOR_UNDERLINE, 0);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(t, 8);
+        lv_obj_add_event_cb(t, link, LV_EVENT_CLICKED, nullptr);
+    }
+}
+
+
+void showReading() {
+    view = View::Reading;
+    resetPage();
+    addHeader(LV_SYMBOL_LEFT " Library", &lv_font_montserrat_16, onLibraryLink);
+    pageObj = lv_obj_create(root);
+    lv_obj_remove_style_all(pageObj);
+    lv_obj_set_size(pageObj, LV_PCT(100), bodyHeight());
+    lv_obj_add_flag(pageObj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(pageObj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(pageObj, onPageTap, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(pageObj, onPageKey, LV_EVENT_KEY, nullptr);
+    lv_group_add_obj(input::group(), pageObj);
+    lv_group_focus_obj(pageObj);
+
+    pageLabel = lv_label_create(pageObj);
+    lv_obj_set_style_text_font(pageLabel, L.font, 0);
+    lv_obj_set_style_text_line_space(pageLabel, 0, 0);  // lines exactly as layoutPage() counts them
+    lv_obj_set_width(pageLabel, LV_PCT(100));
+    lv_label_set_long_mode(pageLabel, LV_LABEL_LONG_CLIP);
+    lv_obj_align(pageLabel, LV_ALIGN_TOP_LEFT, 0, 0);
+    drawPage();
+}
+
+// ---------------------------------------------------------------- menu
+
+lv_obj_t *menuButton(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
+    lv_obj_t *b = lv_btn_create(parent);
+    lv_obj_set_size(b, LV_PCT(100), 36);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    return b;
+}
+
+void resize(int by) {
+    const int s = std::min(std::max(L.sizeIndex + by, 0), kSizes - 1);
+    if (s == L.sizeIndex) return;
+    closeMenu();
+    saveSizeIndex(s);
+    startPagination(pages.empty() ? 0 : pages[page]);
+}
+
+void onSmaller(lv_event_t *) { resize(-1); }
+void onLarger(lv_event_t *) { resize(1); }
+void onBackdrop(lv_event_t *e) {
+    if (lv_event_get_target(e) == menu) closeMenu();  // a tap outside the box
+}
+
+void showChapters();
+void onMenuChapters(lv_event_t *) {
+    closeMenu();
+    showChapters();
+}
+
+// Enter in the field: go to that %, or with nothing typed just close the menu.
+void onGoto(lv_event_t *) {
+    if (!gotoField) return;
+    if (!*lv_textarea_get_text(gotoField)) {
+        closeMenu();
+        return;
+    }
+    const int pct = std::min(100, atoi(lv_textarea_get_text(gotoField)));
+    closeMenu();
+    page = pageOf((uint64_t)text->len * pct / 100);
+    drawPage();
+    book::savePosition(file, pages[page]);
+    display::requestClean();
+}
+
+void showMenu() {
+    if (menu) return;
+    // `menu` is a transparent full-screen backdrop (a tap on it closes the
+    // menu); the box sits on it.
+    menu = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(menu);
+    lv_obj_set_size(menu, LV_HOR_RES, LV_VER_RES);
+    lv_obj_add_flag(menu, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(menu, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(menu, onBackdrop, LV_EVENT_CLICKED, nullptr);
+
+    lv_obj_t *box = lv_obj_create(menu);
+    lv_obj_set_size(box, 220, LV_SIZE_CONTENT);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 30);
+    lv_obj_set_style_border_width(box, 3, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_set_style_pad_all(box, 10, 0);
+    lv_obj_set_style_pad_gap(box, 8, 0);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(box);
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_label_set_text(title, text->title.c_str());
+
+    lv_obj_t *row = lv_obj_create(box);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_gap(row, 8, 0);
+    lv_obj_t *b = menuButton(row, "A -", onSmaller);
+    lv_obj_set_flex_grow(b, 1);
+    b = menuButton(row, "A +", onLarger);
+    lv_obj_set_flex_grow(b, 1);
+
+    if (!text->chapters.empty()) menuButton(box, LV_SYMBOL_LIST "  Chapters", onMenuChapters);
+
+    row = lv_obj_create(box);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(row, 8, 0);
+    gotoField = lv_textarea_create(row);
+    lv_obj_set_flex_grow(gotoField, 1);
+    lv_textarea_set_one_line(gotoField, true);
+    lv_textarea_set_accepted_chars(gotoField, "0123456789");
+    lv_textarea_set_max_length(gotoField, 3);
+    lv_textarea_set_placeholder_text(gotoField, "Go to %");
+    lv_obj_set_style_anim_time(gotoField, 0, LV_PART_CURSOR);
+    lv_obj_add_event_cb(gotoField, onGoto, LV_EVENT_READY, nullptr);
+    b = menuButton(row, "Go", onGoto);
+    lv_obj_set_width(b, 56);
+    lv_group_focus_obj(gotoField);
+    lv_obj_add_state(gotoField, LV_STATE_FOCUSED);
+    display::requestClean();
+}
+
+// ---------------------------------------------------------------- chapters
+
+void onChapter(lv_event_t *e) {
+    const uint32_t offset = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    page = pageOf(offset);
+    book::savePosition(file, pages[page]);
+    showReading();
+}
+
+void onChaptersClose(lv_event_t *) { showReading(); }
+
+void showChapters() {
+    view = View::Chapters;
+    resetPage();
+    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *close = lv_btn_create(root);
+    lv_obj_set_size(close, LV_SIZE_CONTENT, 30);
+    lv_obj_set_style_pad_hor(close, 10, 0);
+    lv_obj_set_style_radius(close, 6, 0);
+    lv_obj_add_event_cb(close, onChaptersClose, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *cl = lv_label_create(close);
+    lv_label_set_text(cl, LV_SYMBOL_CLOSE " Close");
+    lv_obj_center(cl);
+    const String current = chapterAt(pages[page]);
+    for (const book::Chapter &c : text->chapters) {
+        lv_obj_t *b = lv_btn_create(root);
+        lv_obj_set_size(b, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_all(b, 6, 0);
+        lv_obj_set_style_radius(b, 6, 0);
+        lv_obj_add_event_cb(b, onChapter, LV_EVENT_CLICKED, (void *)(uintptr_t)c.offset);
+        lv_obj_t *l = lv_label_create(b);
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_label_set_text_fmt(l, "%s%s", c.title == current ? LV_SYMBOL_RIGHT " " : "", c.title.c_str());
+    }
+}
+
+// ---------------------------------------------------------------- library
+
+std::vector<book::Entry> shelf;  // what the buttons point at
+
+void onBook(lv_event_t *e) {
+    const auto *entry = (const book::Entry *)lv_event_get_user_data(e);
+    openBook(entry->file);
+}
+
+void onLookAgain(lv_event_t *) { showLibrary(); }
+
+void showLibrary() {
+    view = View::Library;
+    resetPage();
+    addHeader("Library", &lv_font_montserrat_20);
+    if (!storage::sdAvailable(true)) {  // also mounts the card (the Reader is built at boot)
+        shelf.clear();
+        ui::note(root, "No SD card. Put one in with your books in the Books folder.");
+        lv_obj_t *b = lv_btn_create(root);
+        lv_obj_set_width(b, LV_PCT(100));
+        lv_obj_add_event_cb(b, onLookAgain, LV_EVENT_CLICKED, nullptr);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text(l, LV_SYMBOL_REFRESH "  Look again");
+        lv_obj_center(l);
+        return;
+    }
+    shelf = book::library();
+    for (const book::Entry &b : shelf) {
+        lv_obj_t *btn = lv_btn_create(root);
+        lv_obj_set_size(btn, LV_PCT(100), 40);
+        lv_obj_set_style_pad_hor(btn, 6, 0);
+        lv_obj_set_style_radius(btn, 6, 0);
+        lv_obj_add_event_cb(btn, onBook, LV_EVENT_CLICKED, (void *)&b);
+        lv_obj_t *t = lv_label_create(btn);
+        lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(t, 165);
+        lv_label_set_text(t, b.title.c_str());
+        lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_t *p = lv_label_create(btn);
+        lv_obj_set_style_text_font(p, &lv_font_montserrat_14, 0);
+        if (b.percent < 0) lv_label_set_text(p, "new");
+        else lv_label_set_text_fmt(p, "%d%%", b.percent);
+        lv_obj_align(p, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+    if (shelf.empty())
+        ui::note(root, "No books yet. Put .epub or .txt files in the Books folder on the SD card.");
+}
+
+// ---------------------------------------------------------------- navigation
+
+bool onSwipe(lv_dir_t dir) {
+    if (view != View::Reading || menu) return false;
+    if (dir == LV_DIR_LEFT || dir == LV_DIR_TOP) turn(1);
+    else turn(-1);
+    return true;
+}
+
+bool onBack() {
+    if (menu) {
+        closeMenu();
+        return true;
+    }
+    if (view == View::Chapters) {
+        showReading();
+        return true;
+    }
+    if (view == View::Reading || view == View::Preparing) {
+        closeBook();
+        showLibrary();
+        return true;
+    }
+    return false;
+}
+
+// Back from Notes or Settings: keys go to the page again, and the battery is fresh.
+void onScreenLoaded(lv_event_t *) {
+    updateBattery(nullptr);
+    if (view == View::Reading && pageObj && !menu) lv_group_focus_obj(pageObj);
+}
+
+void onDeleted(lv_event_t *) {
+    stopBatteryTimer();
+    closeBook();
+    if (menu) lv_obj_del(menu);
+    menu = nullptr;
+    root = nullptr;
+}
+
+}  // namespace
+
+void buildReader(lv_obj_t *content) {
+    root = content;
+    view = View::Library;
+    lv_obj_add_event_cb(content, onDeleted, LV_EVENT_DELETE, nullptr);
+    lv_obj_add_event_cb(lv_obj_get_screen(content), onScreenLoaded, LV_EVENT_SCREEN_LOADED, nullptr);
+    shell::setBackHandler(onBack);
+    shell::setSwipeHandler(onSwipe);
+    showLibrary();
+}
+
+}  // namespace os::apps

@@ -1,0 +1,167 @@
+#include <Adafruit_TCA8418.h>
+#include <CST328.h>
+#include <Wire.h>
+
+#include "hw.h"
+#include "tdeck_pins.h"
+
+namespace hw {
+
+// Keymap. Rows/columns as read below (columns wired right-to-left). Layers
+// follow the keycaps (and Meshtastic's T-Deck Pro driver): normal, Shift,
+// Sym. Alt gives arrows (e/s/f/x) and Esc (q). Modifier codes: 1 Shift,
+// 2 Sym, 3 Alt; letters, space, backspace (r1 c9) and enter (r2 c9) checked
+// on the device.
+enum : char { kShift = 1, kSym = 2, kAlt = 3, kMic = 4 };
+static const char kNormal[KB_ROWS][KB_COLS] = {
+    {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
+    {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', kKeyBackspace},
+    {kAlt, 'z', 'x', 'c', 'v', 'b', 'n', 'm', '$', kKeyEnter},
+    {0, 0, 0, 0, 0, kShift, kMic, ' ', kSym, kShift},
+};
+static const char kShifted[KB_ROWS][KB_COLS] = {
+    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
+    {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', kKeyBackspace},
+    {kAlt, 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '$', kKeyEnter},
+    {0, 0, 0, 0, 0, kShift, kMic, ' ', kSym, kShift},
+};
+static const char kSymbols[KB_ROWS][KB_COLS] = {
+    {'#', '1', '2', '3', '(', ')', '_', '-', '+', '@'},
+    {'*', '4', '5', '6', '/', ':', ';', '\'', '"', kKeyBackspace},
+    {kAlt, '7', '8', '9', '?', '!', ',', '.', '$', kKeyEnter},
+    {0, 0, 0, 0, 0, kShift, '0', ' ', kSym, kShift},
+};
+
+// Modifiers are sticky: press one, then the key. Pressing it again cancels.
+static uint8_t modifiers = 0;  // bit 0 Shift, 1 Sym, 2 Alt
+static uint8_t shiftsHeld = 0;  // Shift keys physically down (there are two)
+
+static char altKey(char normal) {
+    switch (normal) {
+        case 'e': return kKeyUp;
+        case 'x': return kKeyDown;
+        case 's': return kKeyLeft;
+        case 'f': return kKeyRight;
+        case 'q': return kKeyEsc;
+        default: return 0;
+    }
+}
+
+static Adafruit_TCA8418 keypad;
+static bool keypadOk = false;
+
+static CST328 touch;
+static bool touchOk = false;
+
+bool beginKeyboard() {
+    keypadOk = keypad.begin(I2C_ADDR_KEYBOARD, &Wire);
+    if (!keypadOk) return false;
+    keypad.matrix(KB_ROWS, KB_COLS);
+    keypad.flush();
+    keypad.enableInterrupts();  // INT (GPIO 15) goes low on key events: wakes from sleep
+    keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);
+    pinMode(PIN_KB_INT, INPUT_PULLUP);
+    return true;
+}
+
+char pollKeyboard(Print &out) {
+    if (!keypadOk) return 0;
+    // Interrupt driven: the TCA8418 pulls INT (GPIO 15) low while events wait
+    // in its FIFO, so the bus is only used when a key changed. A check once a
+    // second regardless is a safety net (costs one read).
+    static uint32_t lastCheck = 0;
+    if (digitalRead(PIN_KB_INT) == HIGH && millis() - lastCheck < 1000) return 0;
+    lastCheck = millis();
+    char pressed = 0;
+    while (keypad.available() > 0) {
+        uint8_t ev = keypad.getEvent();
+        bool down = ev & 0x80;
+        uint8_t key = (ev & 0x7F);  // 1-based key number from the TCA8418
+        if (key < 1 || key > KB_ROWS * KB_COLS) continue;
+        uint8_t idx = key - 1;
+        uint8_t row = idx / KB_COLS;
+        uint8_t col = (KB_COLS - 1) - idx % KB_COLS;  // columns are wired right-to-left
+        const char base = kNormal[row][col];
+        out.printf("key %s r%u c%u\n", down ? "down" : "up  ", row, col);
+        if (base == kShift) {
+            if (down) shiftsHeld++;
+            else if (shiftsHeld) shiftsHeld--;
+        }
+        if (!down) continue;
+        if (base == kShift || base == kSym || base == kAlt) {
+            modifiers ^= base == kShift ? 1 : base == kSym ? 2 : 4;
+            pressed = kKeyModifier;  // still counts as a key (wakes the screen)
+            continue;
+        }
+        char c;
+        if (modifiers & 4) {
+            c = altKey(base);
+        } else if (modifiers & 2) {
+            c = kSymbols[row][col];
+        } else if (modifiers & 1) {
+            c = kShifted[row][col];
+        } else {
+            c = base;
+        }
+        if (c == kMic) c = kKeyMic;
+        if (shiftsHeld && base == ' ') c = kKeyLight;  // Shift and Space held together
+        modifiers = 0;
+        pressed = c ? c : kKeyModifier;
+    }
+    keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);  // release INT (every cause, so it can't stay low)
+    return pressed;
+}
+
+char symbolFor(char c) {
+    if (c == kKeyMic) return '0';
+    for (int r = 0; r < KB_ROWS; r++)
+        for (int col = 0; col < KB_COLS; col++)
+            if (kNormal[r][col] == c || kShifted[r][col] == c) {
+                const char s = kSymbols[r][col];
+                return s >= 0x20 ? s : 0;
+            }
+    return 0;
+}
+
+void clearKeyboard() {
+    modifiers = 0;
+    shiftsHeld = 0;
+    if (!keypadOk) return;
+    keypad.flush();
+    keypad.writeRegister(TCA8418_REG_INT_STAT, 0x1F);
+}
+
+static volatile bool touchIrq = false;
+static void IRAM_ATTR onTouchIrq() { touchIrq = true; }
+
+bool beginTouch() {
+    touchOk = touch.begin(Wire, PIN_TOUCH_RST, PIN_TOUCH_INT, I2C_ADDR_TOUCH);
+    if (touchOk) attachInterrupt(digitalPinToInterrupt(PIN_TOUCH_INT), onTouchIrq, FALLING);
+    return touchOk;
+}
+
+bool pollTouch(uint16_t &x, uint16_t &y) {
+    // The INT line only signals the start of a touch: read on it, then keep
+    // reading while the finger is down (and a moment after) so movement and
+    // scrolling still work. Otherwise the bus stays quiet, apart from a check
+    // once a second in case an edge was missed.
+    if (!touchOk) return false;
+    static bool down = false;
+    static uint32_t lastRead = 0, lastDown = 0;
+    const uint32_t now = millis();
+    if (!touchIrq && !down && now - lastDown > 300 && now - lastRead < 1000) return false;
+    touchIrq = false;
+    lastRead = now;
+    CST328Point p;
+    if (touch.read(&p, 1) == 0) {
+        down = false;
+        return false;
+    }
+    down = true;
+    lastDown = now;
+    x = p.x;
+    y = p.y;
+    return true;
+}
+
+}  // namespace hw

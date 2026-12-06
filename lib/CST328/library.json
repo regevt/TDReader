@@ -1,0 +1,7 @@
+{
+  "name": "CST328",
+  "version": "0.1.0",
+  "description": "Minimal Hynitron CST328 touch driver for the T-Deck Pro (polling or INT driven, up to 5 points).",
+  "frameworks": "arduino",
+  "platforms": "espressif32"
+}
