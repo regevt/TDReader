@@ -13,6 +13,7 @@ one hand.
 | **Sym + Enter** | Save and leave, where Enter itself is needed (the note editor, where Enter is a new line). |
 | **Sym + Backspace** | Cancel, back, close. Means *No* in a dialog. |
 | **Hold Sym** (2 s) | Keyboard light on / off. |
+| **Alt + T** | Touch screen on / off. |
 | **Shift + Shift** (both held) | Cheat sheet, on any screen. |
 
 - Space and Backspace wrap around at the ends of a list and repeat while held.
@@ -70,8 +71,9 @@ page; any other key closes it. The library has a small line at the bottom as a r
 
 ## Touch
 
-Settings has a **Touch** switch, saved across restarts. It can always be switched back on from the
-keyboard. While touch is off, *Calibrate touch* is hidden.
+Settings has a **Touch screen** switch, saved across restarts. **Alt + T** switches it from any
+screen (a short *Touch on* / *Touch off* message confirms it), so touch can always be switched back
+on from the keyboard. While touch is off, *Calibrate touch* is hidden.
 
 ## Build order
 

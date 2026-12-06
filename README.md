@@ -15,8 +15,8 @@ library of EPUB and TXT books on the SD card.
 
 ## Using it
 
-**Turning pages:** swipe, tap the left or right third, or use Space/Enter and Backspace.
-Tap the middle (or press M) for text size, chapters and go to. Tap outside the menu, or press Enter, to close it.
+**Turning pages:** swipe, tap the left or right third, or use Space and Backspace.
+Tap the middle (or press M) for text size, chapters and go to. Tap outside the menu, or press Sym + Backspace, to close it.
 
 **Notes** are text files in `/Notes`, named after their first line. They save when you go back; hold one to rename or delete it.
 
@@ -25,7 +25,7 @@ Tap the middle (or press M) for text size, chapters and go to. Tap outside the m
 For SD card over Wi-Fi, open `http://tdeck.local` and sign in as `tdeck` with the
 password shown on the device.
 
-**Keys:** Shift, Sym and Alt are sticky. Alt + E/S/F/X are arrows; Shift + Space toggles the keyboard light. **BOOT:** tap to sleep, hold for the power menu.
+**Keys:** everything works from the keyboard too, touch can be off. See [KEYBOARD.md](KEYBOARD.md); on the device, Shift + Shift shows the keys. **BOOT:** tap to sleep, hold for the power menu.
 
 ## Power
 
@@ -43,13 +43,3 @@ Each book is converted once to plain text and cached in `/Books/.cache`, with ch
 
 The font is Noto Serif (Latin, Latin-1, Latin Extended-A). No PDF, no DRM,
 files up to 24 MB.
-
-## The display
-
-E-paper looks like paper and holds a page without using power, which is why the battery lasts so
-long. Its weakness is speed: the ink needs more than half a second to turn fully black.
-
-This firmware started as an attempt to run the screen at 30 frames per second. That turned out to
-be impossible without washed-out text or pushing the panel beyond its safe voltage. So the driver
-does the opposite: it redraws only what changed, which keeps typing quick, and gives every page
-turn a full refresh, so text stays crisp and no ghost of the previous page is left behind.

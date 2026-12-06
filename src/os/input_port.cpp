@@ -112,6 +112,31 @@ void blink() {
     lv_timer_set_repeat_count(t, 1);
 }
 
+// A short message at the bottom of the screen (e.g. "Touch off").
+lv_obj_t *toast = nullptr;
+
+void endToast(lv_timer_t *) {
+    if (toast) lv_obj_del(toast);
+    toast = nullptr;
+}
+
+void showToast(const char *text) {
+    if (!toast) {
+        toast = lv_label_create(lv_layer_top());
+        lv_obj_set_style_bg_opa(toast, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(toast, lv_color_white(), 0);
+        lv_obj_set_style_border_width(toast, 2, 0);
+        lv_obj_set_style_border_color(toast, lv_color_black(), 0);
+        lv_obj_set_style_radius(toast, 6, 0);
+        lv_obj_set_style_pad_hor(toast, 10, 0);
+        lv_obj_set_style_pad_ver(toast, 4, 0);
+        lv_obj_align(toast, LV_ALIGN_BOTTOM_MID, 0, -24);
+        lv_timer_t *t = lv_timer_create(endToast, 1500, nullptr);
+        lv_timer_set_repeat_count(t, 1);
+    }
+    lv_label_set_text(toast, text);
+}
+
 bool isTextarea(lv_obj_t *o) { return o && lv_obj_check_type(o, &lv_textarea_class); }
 bool isOpenDropdown(lv_obj_t *o) {
     return o && lv_obj_check_type(o, &lv_dropdown_class) && lv_dropdown_is_open(o);
@@ -133,6 +158,12 @@ uint32_t route(char c) {
         case hw::kKeyLight:  // as the Settings switch
             features::set(features::KeyBacklight, !features::enabled(features::KeyBacklight));
             return 0;
+        case hw::kKeyTouch: {  // as the Settings switch
+            const bool on = !features::enabled(features::Touch);
+            features::set(features::Touch, on);
+            showToast(on ? "Touch on" : "Touch off");
+            return 0;
+        }
         case hw::kKeyHelp:
             shell::help();
             return 0;

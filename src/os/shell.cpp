@@ -418,6 +418,7 @@ const char *const kGlobalKeys =
     "Sym + Backspace\tBack, cancel, No\n"
     "Hold Sym 2 s\tKeyboard light\n"
     "Alt\tArrow mode on/off: E S F X move; a letter ends it\n"
+    "Alt + T\tTouch screen on/off\n"
     "Shift + Shift\tThis sheet";
 
 void closeSheet() {

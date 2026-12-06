@@ -35,6 +35,7 @@ static const char kSymbols[KB_ROWS][KB_COLS] = {
 // Shift and Sym are sticky for one key: press one, then the key. Pressing
 // it again cancels. Alt is a mode: E/S/F/X are arrows until Alt is pressed
 // again or a letter is typed (Space, Backspace and Enter keep it on).
+// Alt + T switches touch on or off.
 static uint8_t modifiers = 0;  // bit 0 Shift, 1 Sym, 2 Alt
 static uint8_t shiftsHeld = 0;  // Shift keys physically down (there are two)
 // Sym acts on release: a long hold is the keyboard light instead, and a key
@@ -51,6 +52,7 @@ static char altKey(char normal) {
         case 's': return kKeyLeft;
         case 'f': return kKeyRight;
         case 'q': return kKeyEsc;
+        case 't': return kKeyTouch;
         default: return 0;
     }
 }
@@ -157,6 +159,7 @@ char pollKeyboard(Print &out) {
         if (modifiers & 4) {
             c = altKey(base);
             if (!c && base != ' ' && base != kKeyBackspace && base != kKeyEnter) modifiers &= ~4;  // typing again
+            if (c == kKeyTouch) modifiers &= ~4;  // a one-off, not navigation
         }
         if (c) {
         } else if (sym) {

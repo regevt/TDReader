@@ -45,6 +45,7 @@ constexpr char kKeyHelp = 0x10;    // both Shift keys held together
 constexpr char kKeyEsc = 0x1B;     // Alt+Q
 constexpr char kKeyUp = 0x11, kKeyDown = 0x12, kKeyLeft = 0x13, kKeyRight = 0x14;  // arrow mode E/X/S/F
 constexpr char kKeyOther = 0x15;   // a key with nothing on this layer (still wakes the screen)
+constexpr char kKeyTouch = 0x16;   // Alt + T: touch screen on/off (ends arrow mode)
 char pollKeyboard(Print &out);
 // Moves waiting key events from the keyboard chip into a buffer, so none
 // are lost while the main loop is blocked (an e-paper refresh). Cheap when
