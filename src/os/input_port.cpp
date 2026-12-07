@@ -11,7 +11,6 @@ namespace os::input {
 
 namespace {
 
-constexpr uint8_t kLightOn = 160;  // keyboard light level (as features.cpp)
 
 lv_indev_drv_t touchDrv, keyDrv;
 lv_indev_t *touchIndev = nullptr;
@@ -103,11 +102,11 @@ void showModifiers() {
 }
 
 void endBlink(lv_timer_t *) {
-    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? kLightOn : 0);
+    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? board::kKeyboardLightOn : 0);
 }
 
 void blink() {
-    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? 0 : kLightOn);
+    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? 0 : board::kKeyboardLightOn);
     lv_timer_t *t = lv_timer_create(endBlink, 150, nullptr);
     lv_timer_set_repeat_count(t, 1);
 }

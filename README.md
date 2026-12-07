@@ -29,12 +29,16 @@ password shown on the device.
 
 ## Power
 
-After a minute idle the device shows a lock screen and the CPU sleeps until a key or BOOT. 
-After 1 hours asleep it goes into deep sleep, and a key restarts it into the library. 
-Both times can be changed in Settings. 
+After a minute idle the device shows a lock screen and the CPU sleeps until a key or BOOT
+(the lock time can be changed in Settings). 
+10 minutes after locking it goes into deep sleep, and a key restarts it into the library. 
+With the lock set to *Never*, it goes into deep sleep after 30 minutes idle. On USB it stays awake.
 
-Wi-Fi runs only while Settings is open or SD card over Wi-Fi is on; 
+While you read, the CPU naps between key presses; the page stays on screen. 
+It doesn't nap while the keyboard light is on.
 
+Wi-Fi runs only while Settings is open or SD card over Wi-Fi is on. 
+The touch chip is off while touch is switched off and while asleep. 
 LoRa, GPS and the 4G modem are always off.
 
 ## Books

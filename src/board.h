@@ -18,10 +18,13 @@ void begin();
 void radiosOff();
 
 // Pins that keep their level through deep sleep (power rails, chip selects,
-// keyboard light, the unused modem's supply and power key); begin() releases them.
-constexpr int kHeldPins[] = {PIN_EN_GPS,  PIN_EN_1V8,  PIN_EN_LORA,  PIN_EN_MODEM,     PIN_EPD_CS,
-                             PIN_SD_CS,   PIN_LORA_CS, PIN_LORA_RST, PIN_KB_BACKLIGHT, PIN_MODEM_PWRKEY};
+// keyboard light, the unused modem's supply and power key, the touch chip's
+// reset); begin() releases them.
+constexpr int kHeldPins[] = {PIN_EN_GPS,  PIN_EN_1V8,   PIN_EN_LORA,      PIN_EN_MODEM,     PIN_EPD_CS,
+                             PIN_SD_CS,   PIN_LORA_CS,  PIN_LORA_RST,     PIN_KB_BACKLIGHT, PIN_MODEM_PWRKEY,
+                             PIN_TOUCH_RST};
 
 void setKeyboardBacklight(uint8_t level);  // 0..255
+constexpr uint8_t kKeyboardLightOn = 160;  // the level when the light is on
 
 }  // namespace board

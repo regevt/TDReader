@@ -25,7 +25,7 @@ void apply(Feature f, bool on) {
             net::enable(on);
             break;
         case KeyBacklight:
-            board::setKeyboardBacklight(on ? 160 : 0);
+            board::setKeyboardBacklight(on ? board::kKeyboardLightOn : 0);
             break;
         case Touch:
             input::enableTouch(on);

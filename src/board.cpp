@@ -20,6 +20,16 @@ void loraSleep() {
     digitalWrite(PIN_LORA_CS, HIGH);
     SPI.endTransaction();
 }
+// LTR-553ALS light/proximity sensor: not used. It starts in standby; this
+// makes sure (ALS_CONTR 0x80 and PS_CONTR 0x81 = standby, a few uA).
+void lightSensorStandby() {
+    for (uint8_t reg : {0x80, 0x81}) {
+        Wire.beginTransmission(I2C_ADDR_LTR553);
+        Wire.write(reg);
+        Wire.write(0x00);
+        Wire.endTransmission();
+    }
+}
 }  // namespace
 
 void begin() {
@@ -53,7 +63,9 @@ void begin() {
     digitalWrite(PIN_MODEM_PWRKEY, LOW);
     // LoRa (shared SPI) and the IMU (shared I2C) stay powered but are never
     // initialised: cutting their supply while the shared bus lines are driven
-    // would back-feed them through those lines. Un-initialised they sit idle.
+    // would back-feed them through those lines. Without firmware the IMU
+    // (BHI260AP) stays in its boot loader with the sensors suspended, which
+    // its data sheet puts at about 8 uA.
     digitalWrite(PIN_EN_LORA, HIGH);
     digitalWrite(PIN_EN_1V8, HIGH);
     delay(50);  // let the rails settle before talking to the parts
@@ -61,6 +73,7 @@ void begin() {
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
     SPI.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI);
     radiosOff();
+    lightSensorStandby();
 }
 
 void radiosOff() {

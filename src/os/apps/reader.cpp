@@ -469,7 +469,7 @@ void addHeader(const char *title, const lv_font_t *font, lv_event_cb_t link = nu
     lv_label_set_text(batteryLabel, "");
     updateBattery(nullptr);
     lv_obj_align_to(batteryLabel, pen, LV_ALIGN_OUT_LEFT_MID, -8, 0);
-    batteryTimer = lv_timer_create(updateBattery, 30000, nullptr);
+    batteryTimer = lv_timer_create(updateBattery, 60000, nullptr);
 
     lv_obj_t *t = lv_label_create(row);
     lv_obj_set_style_text_font(t, font, 0);

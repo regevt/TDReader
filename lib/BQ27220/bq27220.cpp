@@ -95,7 +95,7 @@ bool BQ27220::parameterCheck(uint16_t address, uint32_t value, size_t size, bool
 
             if(*(uint32_t*)&(old_data[0]) != *(uint32_t*)&(buffer[2])) {
                 Serial.printf(
-                    "(%d) Data at 0x%04x(%zu): 0x%08lx!=0x%08lx\n", __LINE__,
+                    "(%d) Data at 0x%04x(%zu): 0x%08x!=0x%08x\n", __LINE__,
                     address,
                     size,
                     *(uint32_t*)&(old_data[0]),
@@ -123,7 +123,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         BQ27220OperationStatus operation_status;
         while(--timeout > 0) {
             if(!getOperationStatus(&operation_status)) {
-                Serial.printf("(%d) Failed to get operation status, retries left %lu", __LINE__, timeout);
+                Serial.printf("(%d) Failed to get operation status, retries left %u", __LINE__, timeout);
             } else if(operation_status.reg.CFGUPDATE) {
                 break;
             };
@@ -183,7 +183,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         BQ27220OperationStatus operation_status;
         while(--timeout > 0) {
             if(!getOperationStatus(&operation_status)) {
-                Serial.printf("(%d) Failed to get operation status, retries left %lu\n", __LINE__, timeout);
+                Serial.printf("(%d) Failed to get operation status, retries left %u\n", __LINE__, timeout);
             } else if(operation_status.reg.CFGUPDATE != true) {
                 break;
             }
@@ -286,11 +286,11 @@ bool BQ27220::reset(void)
         // delay(10);
 
         uint32_t timeout = BQ27220_TIMEOUT(BQ27220_TIMEOUT_RESET_US);
-        BQ27220OperationStatus operat = {0};
+        BQ27220OperationStatus operat = {};
         while (--timeout > 0)
         {
             if(!getOperationStatus(&operat)){
-                Serial.printf("Failed to get operation status, retries left %lu\n", timeout);
+                Serial.printf("Failed to get operation status, retries left %u\n", timeout);
             }else if(operat.reg.INITCOMP == true){
                 break;
             }
@@ -300,31 +300,17 @@ bool BQ27220::reset(void)
             Serial.println("INITCOMP timeout after reset");
             break;
         }
-        Serial.printf("(%d) Cycles left: %lu\n", __LINE__, timeout);
+        Serial.printf("(%d) Cycles left: %u\n", __LINE__, timeout);
         result = true;
     } while(0);
     return result;
-}
-
-bool BQ27220::setDefaultCapacity(uint16_t cap) {
-    uint16_t len = get_gauge_data_memory_len();
-    
-    for(int i = 0; i < len; i++) {
-        if(gauge_data_memory[i].address == BQ27220DMAddressGasGaugingCEDVProfile1FullChargeCapacity) {
-            gauge_data_memory[i].value.u16 = cap;
-        }
-        if(gauge_data_memory[i].address == BQ27220DMAddressGasGaugingCEDVProfile1DesignCapacity) {
-            gauge_data_memory[i].value.u16 = cap;
-        }
-    }
-    return true;
 }
 
 // Sealed Access
 bool BQ27220::sealAccess(void) 
 {
     bool result = false;
-    BQ27220OperationStatus operat = {0};
+    BQ27220OperationStatus operat = {};
     do{
         getOperationStatus(&operat);
         if(operat.reg.SEC == Bq27220OperationStatusSecSealed)
@@ -352,7 +338,7 @@ bool BQ27220::sealAccess(void)
 bool BQ27220::unsealAccess(void) 
 {
     bool result = false;
-    BQ27220OperationStatus operat = {0};
+    BQ27220OperationStatus operat = {};
     do{
         getOperationStatus(&operat);
         if(operat.reg.SEC != Bq27220OperationStatusSecSealed)
@@ -381,14 +367,14 @@ bool BQ27220::unsealAccess(void)
 bool BQ27220::fullAccess(void) 
 {
     bool result = false;
-    BQ27220OperationStatus operat = {0};
+    BQ27220OperationStatus operat = {};
 
     do{
         uint32_t timeout = BQ27220_TIMEOUT(BQ27220_TIMEOUT_COMMON_US);
         while (--timeout > 0)
         {
             if(!getOperationStatus(&operat)){
-                Serial.printf("Failed to get operation status, retries left %lu\n", timeout);
+                Serial.printf("Failed to get operation status, retries left %u\n", timeout);
             }else {
                 break;
             }
@@ -397,7 +383,7 @@ bool BQ27220::fullAccess(void)
             Serial.println("Failed to get operation status");
             break;
         }
-        // Serial.printf("Cycles left: %lu\n", timeout);
+        // Serial.printf("Cycles left: %u\n", timeout);
 
         // Already full access
         if(operat.reg.SEC == Bq27220OperationStatusSecFull){
@@ -451,35 +437,19 @@ int16_t BQ27220::getCurrent(void)
 {
     return readRegU16(CommandCurrent);
 }
-int16_t BQ27220::getAverageCurrent(void)
-{
-    return readRegU16(CommandAverageCurrent);
-}
+
 bool BQ27220::getControlStatus(BQ27220ControlStatus *ctrl_sta)
 {
     (*ctrl_sta).full = readRegU16(CommandControl);
     return true;
 }
-bool BQ27220::getBatteryStatus(BQ27220BatteryStatus *batt_sta)
-{
-    (*batt_sta).full = readRegU16(CommandBatteryStatus);
-    return true;
-}
+
 bool BQ27220::getOperationStatus(BQ27220OperationStatus *oper_sta)
 {
     (*oper_sta).full = readRegU16(CommandOperationStatus);
     return true;
 }
-bool BQ27220::getGaugingStatus(BQ27220GaugingStatus *gauging_sta)
-{
-    // Request gauging data to be loaded to MAC
-    controlSubCmd(Control_GAUGING_STATUS);
-    // Wait for data being loaded to MAC
-    delayMicroseconds(BQ27220_SELECT_DELAY_US);
-    // Read id data from MAC scratch space
-    (*gauging_sta).full = readRegU16(CommandMACData);
-    return true;
-}
+
 uint16_t BQ27220::getTemperature(void)
 {
     return readRegU16(CommandTemperature);
@@ -500,11 +470,4 @@ uint16_t BQ27220::getStateOfCharge(void)
 {
     return readRegU16(CommandStateOfCharge);
 }
-uint16_t BQ27220::getStateOfHealth(void)
-{
-    return readRegU16(CommandStateOfHealth);
-}
-uint16_t BQ27220::getChargeVoltageMax(void)
-{
-    return readRegU16(CommandChargeVoltage);
-}
+

@@ -1,6 +1,7 @@
 #include <Adafruit_TCA8418.h>
 #include <CST328.h>
 #include <Wire.h>
+#include <driver/gpio.h>
 
 #include "hw.h"
 #include "tdeck_pins.h"
@@ -178,6 +179,8 @@ char pollKeyboard(Print &out) {
 
 bool keyHeld() { return heldKey >= 0; }
 
+bool keysDown() { return heldKey >= 0 || symDown || shiftsHeld > 0; }
+
 bool keysPending() { return ringHead != ringTail; }
 
 uint8_t keyboardModifiers() { return modifiers; }
@@ -228,6 +231,19 @@ void setTouchPower(bool on) {
     touchIrq = false;
     attachInterrupt(digitalPinToInterrupt(PIN_TOUCH_INT), onTouchIrq, FALLING);
     touchAsleep = false;
+}
+
+void napWake(bool on) {
+    if (!touchOk || touchAsleep) return;
+    if (on) {
+        // A level wake-up replaces the edge interrupt while napping.
+        detachInterrupt(digitalPinToInterrupt(PIN_TOUCH_INT));
+        gpio_wakeup_enable((gpio_num_t)PIN_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
+        return;
+    }
+    gpio_wakeup_disable((gpio_num_t)PIN_TOUCH_INT);
+    if (digitalRead(PIN_TOUCH_INT) == LOW) touchIrq = true;  // a touch woke us
+    attachInterrupt(digitalPinToInterrupt(PIN_TOUCH_INT), onTouchIrq, FALLING);
 }
 
 bool pollTouch(uint16_t &x, uint16_t &y) {

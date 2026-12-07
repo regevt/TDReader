@@ -1,5 +1,4 @@
-// Kept in its own translation unit: bq27220.h defines generic macros
-// (DEFAULT_SDA/SCL) that should not leak into other files.
+// Kept in its own translation unit so the gauge library stays out of other files.
 #include <Wire.h>
 #include <bq27220.h>
 

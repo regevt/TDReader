@@ -1,7 +1,7 @@
 {
   "name": "BQ27220",
   "version": "1.0.0",
-  "description": "TI BQ27220 fuel gauge driver, vendored from LilyGO T-Deck-Pro (commit 53bcfa5). Default I2C pins patched to T-Deck Pro SDA=13/SCL=14.",
+  "description": "TI BQ27220 fuel gauge driver, vendored from LilyGO T-Deck-Pro (commit 53bcfa5). Trimmed to what TDReader uses; runs on the Wire bus the board starts.",
   "frameworks": "arduino",
   "platforms": "espressif32"
 }

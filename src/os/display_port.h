@@ -11,6 +11,10 @@ namespace os::display {
 
 void begin();    // starts the panel and registers the LVGL display (after board::begin())
 void service();  // call often from the main loop
+// How long the CPU may nap before service() has work (0 = now). While
+// refreshing() the BUSY line going high (refresh done) should wake it too.
+uint32_t napMs();
+bool refreshing();
 
 // Full clean refresh of the current screen, done at the next opportunity
 // (~1.7 s, the panel flashes). Clears ghosting and leftover charge.

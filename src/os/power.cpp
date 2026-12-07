@@ -21,13 +21,15 @@ namespace os::power {
 namespace {
 
 uint32_t sleepAfter = 60;  // seconds, 0 = never
+constexpr uint32_t kDeepAfterLockS = 10 * 60;  // deep sleep this long after locking
+constexpr uint32_t kDeepAfterIdleS = 30 * 60;  // or this long idle when the lock is off ("Never")
 Preferences prefs;
 enum class Pending : uint8_t { None, Sleep, Off } pending = Pending::None;  // set by the menu
 
 // ---------------------------------------------------------------- usage
 
 // Measured on battery only (charging hides what the device draws).
-// Awake: the gauge's current, sampled every 10 s. Asleep: the capacity used
+// Awake: the gauge's current, sampled once a minute. Asleep: the capacity used
 // over sleeps of 15 minutes or more (the gauge counts in whole mAh), kept
 // across deep sleep.
 float awakeSum = 0;
@@ -38,7 +40,7 @@ RTC_DATA_ATTR time_t deepStartTime = 0;  // 0 = not in a measured deep sleep
 
 void sampleAwake() {
     static uint32_t last = 0;
-    if (millis() - last < 10000) return;
+    if (millis() - last < 60000) return;
     last = millis();
     const hw::BatteryInfo b = hw::batteryInfo();
     if (!b.gaugeOk || b.usb) return;
@@ -138,11 +140,23 @@ void updateLockScreen() {
 
 bool bootDown() { return digitalRead(PIN_BOOT) == LOW; }
 
+// USB power, read from the charger at most once a second.
+bool usbNow() {
+    static bool usb = false;
+    static uint32_t checked = 0;
+    if (!checked || millis() - checked > 1000) {
+        usb = hw::usbPowered();
+        checked = millis() | 1;
+    }
+    return usb;
+}
+
+void touchOff() { hw::setTouchPower(false); }
+void touchBack() { hw::setTouchPower(features::enabled(features::Touch)); }
+
 class NullPrint : public Print {
     size_t write(uint8_t) override { return 1; }
 } quiet;
-
-uint32_t deepAfter = 3600;  // seconds asleep before deep sleep, 0 = never
 
 // The deepest sleep: everything off but the wake-up logic; waking restarts
 // the device. Output pins keep their level (rails, chip selects, keyboard
@@ -150,6 +164,8 @@ uint32_t deepAfter = 3600;  // seconds asleep before deep sleep, 0 = never
 [[noreturn]] void deepSleep(bool keyWakes) {
     display::waitIdle();
     display::powerOff();
+    net::suspend(true);
+    touchOff();  // its reset line is held low through deep sleep (kHeldPins)
     board::radiosOff();
     ledcDetachPin(PIN_KB_BACKLIGHT);
     pinMode(PIN_KB_BACKLIGHT, OUTPUT);
@@ -177,7 +193,7 @@ uint32_t deepAfter = 3600;  // seconds asleep before deep sleep, 0 = never
 }
 
 // Waits until a key or BOOT wakes us. On battery the CPU is in light sleep;
-// after `deepAfter` it goes into deep sleep instead.
+// after kDeepAfterLockS it goes into deep sleep instead.
 void sleepUntilKey() {
     const time_t asleepSince = time(nullptr);
     while (true) {
@@ -196,15 +212,14 @@ void sleepUntilKey() {
         gpio_wakeup_enable(GPIO_NUM_15, GPIO_INTR_LOW_LEVEL);  // keyboard INT
         gpio_wakeup_enable(GPIO_NUM_0, GPIO_INTR_LOW_LEVEL);   // BOOT
         esp_sleep_enable_gpio_wakeup();
-        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
-        if (deepAfter) {  // the timer: time to go into deep sleep
-            const uint32_t slept = time(nullptr) - asleepSince;
-            esp_sleep_enable_timer_wakeup((uint64_t)(slept >= deepAfter ? 1 : deepAfter - slept) * 1000000ULL);
-        }
+        // The timer: time to go into deep sleep.
+        const uint32_t slept = time(nullptr) - asleepSince;
+        esp_sleep_enable_timer_wakeup((uint64_t)(slept >= kDeepAfterLockS ? 1 : kDeepAfterLockS - slept) * 1000000ULL);
         delay(5);  // let the last log line go out (no Serial.flush(): it hangs without a reader)
         esp_light_sleep_start();
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
         if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) return;  // key or BOOT
-        if (deepAfter && (uint32_t)(time(nullptr) - asleepSince) >= deepAfter) deepSleep(true);
+        if ((uint32_t)(time(nullptr) - asleepSince) >= kDeepAfterLockS) deepSleep(true);
     }
 }
 
@@ -213,8 +228,7 @@ void sleepUntilKey() {
 void begin() {
     prefs.begin("power", false);
     sleepAfter = prefs.getUInt("sleep", 60);
-    deepAfter = prefs.getUInt("deep", 3600);
-    if (deepAfter && deepAfter < 3600) deepAfter = 3600;  // the 5-minute test choice is gone: 1 hour
+    if (prefs.isKey("deep")) prefs.remove("deep");  // the deep sleep time is fixed now
     // Back from a measured deep sleep: count it.
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     if (deepStartTime && (cause == ESP_SLEEP_WAKEUP_EXT0 || cause == ESP_SLEEP_WAKEUP_EXT1 ||
@@ -235,8 +249,72 @@ void loop() {
     const uint32_t idle = lv_disp_get_inactive_time(nullptr);
     setFast(idle < 3000 || (int32_t)(fastUntil - millis()) > 0 || webfiles::active());
     sampleAwake();
-    if (sleepAfter == 0) return;
+    if (sleepAfter == 0) {  // no lock: deep sleep after a long time idle (not on USB)
+        if (idle >= kDeepAfterIdleS * 1000UL && !usbNow() && !webfiles::active()) {
+            Serial.println("power: idle, deep sleep");
+            setFast(true);
+            lv_scr_load(buildLockScreen());
+            updateLockScreen();
+            display::cleanNow();
+            deepSleep(true);
+        }
+        return;
+    }
     if (idle >= sleepAfter * 1000UL) sleepNow();
+}
+
+// ---------------------------------------------------------------- naps
+
+namespace {
+
+constexpr uint32_t kNapAfterInputMs = 500;  // awake and responsive right after input
+constexpr uint32_t kNapMaxMs = 1000;
+constexpr uint32_t kNapMinMs = 10;          // shorter is not worth the trip
+
+bool isInputTimer(const lv_timer_t *t) {
+    for (lv_indev_t *i = lv_indev_get_next(nullptr); i; i = lv_indev_get_next(i))
+        if (i->driver && i->driver->read_timer == t) return true;
+    return false;
+}
+
+// Until LVGL's next timer is due, leaving out the input and screen refresh
+// timers (input wakes the CPU; the screen is redrawn only after a change).
+uint32_t lvglWaitMs() {
+    lv_disp_t *disp = lv_disp_get_default();
+    if (!disp || disp->inv_p) return 0;  // something to draw
+    uint32_t wait = kNapMaxMs;
+    for (lv_timer_t *t = lv_timer_get_next(nullptr); t; t = lv_timer_get_next(t)) {
+        if (t->paused || t == disp->refr_timer || isInputTimer(t)) continue;
+        const uint32_t elapsed = lv_tick_elaps(t->last_run);
+        if (elapsed >= t->period) return 0;
+        wait = LV_MIN(wait, t->period - elapsed);
+    }
+    return wait;
+}
+
+}  // namespace
+
+void nap() {
+    // Not with Wi-Fi (it needs the CPU), USB (the console) or the keyboard
+    // light on (its PWM stops in light sleep), and not while typing.
+    if (holds > 0 || webfiles::active() || usbNow()) return;
+    if (features::enabled(features::KeyBacklight)) return;
+    if (lv_disp_get_inactive_time(nullptr) < kNapAfterInputMs) return;
+    if (hw::keysPending() || hw::keysDown() || bootDown()) return;
+    const uint32_t ms = LV_MIN(lvglWaitMs(), display::napMs());
+    if (ms < kNapMinMs) return;
+
+    const bool refreshing = display::refreshing();
+    gpio_wakeup_enable((gpio_num_t)PIN_KB_INT, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable(GPIO_NUM_0, GPIO_INTR_LOW_LEVEL);  // BOOT
+    if (refreshing) gpio_wakeup_enable((gpio_num_t)PIN_EPD_BUSY, GPIO_INTR_HIGH_LEVEL);  // refresh done
+    hw::napWake(true);
+    esp_sleep_enable_gpio_wakeup();
+    esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000ULL);
+    esp_light_sleep_start();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    hw::napWake(false);
+    if (refreshing) gpio_wakeup_disable((gpio_num_t)PIN_EPD_BUSY);
 }
 
 void holdFast(bool on) {
@@ -264,6 +342,7 @@ void sleepNow() {
     display::powerOff();
 
     net::suspend(true);
+    touchOff();
     board::setKeyboardBacklight(0);
     const hw::BatteryInfo before = hw::batteryInfo();
     const time_t since = time(nullptr);
@@ -279,7 +358,8 @@ void sleepNow() {
     hw::clearKeyboard();
     Serial.println("power: awake");
 
-    if (features::enabled(features::KeyBacklight)) board::setKeyboardBacklight(160);
+    if (features::enabled(features::KeyBacklight)) board::setKeyboardBacklight(board::kKeyboardLightOn);
+    touchBack();
     net::suspend(false);
     lv_scr_load(previous);
     lv_obj_del(lock);
@@ -369,17 +449,10 @@ void setSleepAfterSeconds(uint32_t s) {
     prefs.putUInt("sleep", s);
 }
 
-uint32_t deepSleepAfterSeconds() { return deepAfter; }
-
-void setDeepSleepAfterSeconds(uint32_t s) {
-    deepAfter = s;
-    prefs.putUInt("deep", s);
-}
-
 Usage usage() {
     Usage u;
     u.awakeMa = awakeSamples ? awakeSum / awakeSamples : -1;
-    u.awakeMinutes = awakeSamples * 10 / 60;
+    u.awakeMinutes = awakeSamples;  // one sample a minute
     u.asleepMa = sleptSeconds ? sleptMah * 3600.0f / sleptSeconds : -1;
     u.asleepMinutes = sleptSeconds / 60;
     return u;

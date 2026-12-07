@@ -55,6 +55,8 @@ void serviceKeyboard();
 bool keysPending();
 // The last key returned is still held down (for repeats).
 bool keyHeld();
+// Any key is physically down (Shift, Sym and held keys included).
+bool keysDown();
 // Modifiers waiting for their key: bit 0 Shift, 1 Sym; bit 2 arrow mode (Alt).
 uint8_t keyboardModifiers();
 // The Sym-layer character of a key that typed `c` ('w' -> '1'); 0 if none.
@@ -65,6 +67,9 @@ void clearKeyboard();
 // Touch off: the touch chip is held in reset (it stops scanning); on: it is
 // started again (~0.1 s).
 void setTouchPower(bool on);
+// Light sleep naps (os::power): true before napping lets a touch wake the
+// CPU, false after restores the touch interrupt.
+void napWake(bool on);
 // Returns true and fills x/y when a finger is down.
 bool pollTouch(uint16_t &x, uint16_t &y);
 

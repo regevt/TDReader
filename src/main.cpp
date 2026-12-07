@@ -42,7 +42,6 @@ static void handleCommand(String line) {
     String cmd = sp < 0 ? line : line.substring(0, sp);
     String arg = sp < 0 ? "" : line.substring(sp + 1);
     arg.trim();
-    long n = arg.toInt();
 
     // Settings that never touch the panel.
     if (cmd == "wifi") {  // wifi <ssid>|<password>
@@ -231,5 +230,6 @@ void loop() {
     os::net::loop();
     os::webfiles::loop();
     os::power::loop();
+    os::power::nap();
     delay(2);
 }

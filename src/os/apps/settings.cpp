@@ -91,12 +91,6 @@ void onSleepChoice(lv_event_t *e) {
     power::setSleepAfterSeconds(kSleepChoices[i]);
 }
 
-const uint32_t kDeepChoices[] = {3600, 4 * 3600, 12 * 3600, 0};
-
-void onDeepChoice(lv_event_t *e) {
-    const uint16_t i = lv_dropdown_get_selected(lv_event_get_target(e));
-    power::setDeepSleepAfterSeconds(kDeepChoices[i]);
-}
 
 
 // ---------------------------------------------------------------- Wi-Fi page
@@ -449,11 +443,7 @@ void showMain() {
     for (int i = 0; i < 5; i++)
         if (kSleepChoices[i] == power::sleepAfterSeconds()) lv_dropdown_set_selected(dd, i);
     lv_obj_add_event_cb(dd, onSleepChoice, LV_EVENT_VALUE_CHANGED, nullptr);
-    ui::note(content, "Then deep sleep after (uses less battery, slower to wake)");
-    lv_obj_t *deep = ui::dropdown(content, "1 hour\n4 hours\n12 hours\nNever");
-    for (int i = 0; i < 4; i++)
-        if (kDeepChoices[i] == power::deepSleepAfterSeconds()) lv_dropdown_set_selected(deep, i);
-    lv_obj_add_event_cb(deep, onDeepChoice, LV_EVENT_VALUE_CHANGED, nullptr);
+    ui::note(content, "Deep sleep 10 minutes after locking, or after 30 minutes idle with Never");
 
     ui::section(content, "Information");
     {

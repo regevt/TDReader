@@ -36,7 +36,10 @@ bool beginCharger() {
     charger.setChargeTargetVoltage(4208);
     charger.setChargerConstantCurr(512);
     charger.setPrechargeCurr(128);
-    charger.enableMeasure();  // continuous ADC so the voltage reads are live
+    // ADC one conversion at a time (on demand in printCharger): continuous
+    // conversion keeps the charger drawing from the battery. VBUS detection
+    // does not need it.
+    charger.enableMeasure(XPowersPPM::ONE_SHORT);
     return true;
 }
 
@@ -50,6 +53,8 @@ void printCharger(Print &out) {
         out.println("  charger: not found");
         return;
     }
+    charger.enableMeasure(XPowersPPM::ONE_SHORT);
+    delay(1100);  // one conversion takes about a second
     out.printf("  charger: VBUS %s %umV, VSYS %umV, VBAT %umV, %s\n",
                charger.isVbusIn() ? "in" : "out", charger.getVbusVoltage(),
                charger.getSystemVoltage(), charger.getBattVoltage(),

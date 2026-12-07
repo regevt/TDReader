@@ -68,6 +68,7 @@ public:
     }
 
     bool running() const { return active; }
+    bool poweredOn() const { return _power_is_on; }
 
     // True once the refresh started last has finished (and is tidied up).
     bool done() {
@@ -249,6 +250,16 @@ void service() {
     else if (framePending) startPartial();
     else if (millis() - lastRefreshMs > 3000) epd.powerOff();  // the image stays without the booster
 }
+
+uint32_t napMs() {
+    if (cleanPending || framePending) return 0;
+    if (epd.running()) return 1000;  // BUSY going high wakes earlier (refreshing())
+    if (!epd.poweredOn()) return UINT32_MAX;
+    const uint32_t since = millis() - lastRefreshMs;
+    return since > 3000 ? 0 : 3001 - since;  // then service() turns the booster off
+}
+
+bool refreshing() { return epd.running(); }
 
 void requestClean() { cleanPending = true; }
 
