@@ -445,17 +445,6 @@ void showMain() {
     lv_obj_add_event_cb(dd, onSleepChoice, LV_EVENT_VALUE_CHANGED, nullptr);
     ui::note(content, "Deep sleep 10 minutes after locking, or after 30 minutes idle with Never");
 
-    ui::section(content, "Information");
-    {
-        lv_obj_t *b = lv_btn_create(content);
-        lv_obj_set_width(b, LV_PCT(100));
-        lv_obj_add_event_cb(b, onInfo, LV_EVENT_CLICKED, nullptr);
-        ui::ignoreDrags(b);
-        lv_obj_t *l = lv_label_create(b);
-        lv_label_set_text(l, LV_SYMBOL_LIST "  Battery, memory, uptime");
-        lv_obj_center(l);
-    }
-
     ui::section(content, "Touch");
     addSwitch(content, features::Touch);
     {
@@ -468,6 +457,17 @@ void showMain() {
         ui::ignoreDrags(b);
         lv_obj_t *l = lv_label_create(b);
         lv_label_set_text_fmt(l, "Calibrate touch (now %d, %d)", dx, dy);
+        lv_obj_center(l);
+    }
+
+    ui::section(content, "Information");
+    {
+        lv_obj_t *b = lv_btn_create(content);
+        lv_obj_set_width(b, LV_PCT(100));
+        lv_obj_add_event_cb(b, onInfo, LV_EVENT_CLICKED, nullptr);
+        ui::ignoreDrags(b);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text(l, LV_SYMBOL_LIST "  Battery, memory, uptime");
         lv_obj_center(l);
     }
 }
