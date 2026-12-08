@@ -16,6 +16,10 @@
 #include "shell.h"
 #include "webfiles.h"
 
+extern "C" {
+LV_FONT_DECLARE(book_serif_18)
+}
+
 namespace os::power {
 
 namespace {
@@ -46,6 +50,10 @@ void setFast(bool on) {
 // ---------------------------------------------------------------- lock screen
 
 lv_obj_t *lockBattery = nullptr;
+String readingTitle;  // the book open in the Reader ("" = none), for the lock screen
+int readingPercent = -1;
+constexpr int kLowPercent = 10;   // a warning
+constexpr int kEmptyPercent = 3;  // powers off before the battery runs flat
 
 // A padlock drawn from shapes (the fonts have no lock glyph).
 void drawPadlock(lv_obj_t *parent) {
@@ -83,16 +91,35 @@ void drawPadlock(lv_obj_t *parent) {
 }
 
 // No clock: the screen is drawn once and the CPU sleeps until something
-// happens (a key or BOOT).
+// happens (a key or BOOT). With a book open, its title and progress too.
 lv_obj_t *buildLockScreen() {
     lv_obj_t *scr = lv_obj_create(nullptr);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     drawPadlock(scr);
+    lv_obj_t *lock = lv_obj_get_child(scr, 0);
 
     lv_obj_t *hint = lv_label_create(scr);
-    lv_obj_set_style_text_font(hint, &lv_font_montserrat_20, 0);
     lv_label_set_text(hint, "Press any key");
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 170);
+    if (readingTitle.isEmpty()) {
+        lv_obj_set_style_text_font(hint, &lv_font_montserrat_20, 0);
+        lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 170);
+    } else {
+        lv_obj_align(lock, LV_ALIGN_TOP_MID, 0, 40);
+        lv_obj_t *title = lv_label_create(scr);
+        lv_obj_set_style_text_font(title, &book_serif_18, 0);
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(title, 220);
+        lv_obj_set_height(title, 3 * lv_font_get_line_height(&book_serif_18));  // at most 3 lines
+        lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+        lv_label_set_text(title, readingTitle.c_str());
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 128);
+        lv_obj_t *pct = lv_label_create(scr);
+        lv_obj_set_style_text_font(pct, &lv_font_montserrat_16, 0);
+        lv_label_set_text_fmt(pct, "%d%% read", readingPercent);
+        lv_obj_align(pct, LV_ALIGN_TOP_MID, 0, 128 + 3 * lv_font_get_line_height(&book_serif_18) + 6);
+        lv_obj_set_style_text_font(hint, &lv_font_montserrat_16, 0);
+        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -48);
+    }
 
     lockBattery = lv_label_create(scr);
     lv_obj_set_style_text_font(lockBattery, &lv_font_montserrat_14, 0);
@@ -120,6 +147,41 @@ bool usbNow() {
         checked = millis() | 1;
     }
     return usb;
+}
+
+void off(const char *text);
+
+// Loads `scr` with nothing over it: menus and dialogs (on the top layer)
+// stay hidden until sleepNow() wakes up.
+void showOnly(lv_obj_t *scr) {
+    lv_obj_add_flag(lv_layer_top(), LV_OBJ_FLAG_HIDDEN);
+    lv_scr_load(scr);
+}
+
+// Once a minute on battery: a warning at kLowPercent, and at kEmptyPercent
+// a clean power-off (a message on screen) before the battery runs flat.
+void checkBattery() {
+    static uint32_t last = 0;
+    static bool warned = false;
+    if (last && millis() - last < 60000) return;
+    last = millis() | 1;
+    const int pct = hw::batteryPercent();
+    if (pct < 0 || usbNow()) {
+        warned = false;
+        return;
+    }
+    if (pct <= kEmptyPercent) {
+        Serial.println("power: battery empty");
+        off(LV_SYMBOL_BATTERY_EMPTY "\n\nBattery empty\n\nCharge it, then\npress BOOT to start");
+    }
+    if (pct > kLowPercent) {
+        warned = false;
+    } else if (!warned) {
+        warned = true;
+        static char text[48];
+        snprintf(text, sizeof text, "Battery low (%d%%).\nCharge it soon.", pct);
+        ui::message(text);
+    }
 }
 
 void touchOff() { hw::setTouchPower(false); }
@@ -205,13 +267,14 @@ void loop() {
         if (p == Pending::Off) powerOff();
         return;
     }
+    checkBattery();
     const uint32_t idle = lv_disp_get_inactive_time(nullptr);
     setFast(idle < 3000 || (int32_t)(fastUntil - millis()) > 0 || webfiles::active());
     if (sleepAfter == 0) {  // no lock: deep sleep after a long time idle (not on USB)
         if (idle >= kDeepAfterIdleS * 1000UL && !usbNow() && !webfiles::active()) {
             Serial.println("power: idle, deep sleep");
             setFast(true);
-            lv_scr_load(buildLockScreen());
+            showOnly(buildLockScreen());
             updateLockScreen();
             display::cleanNow();
             deepSleep(true);
@@ -295,7 +358,7 @@ void sleepNow() {
     lv_obj_t *previous = lv_scr_act();
     lv_obj_t *lock = buildLockScreen();
     updateLockScreen();
-    lv_scr_load(lock);
+    showOnly(lock);
     display::cleanNow();
     display::powerOff();
 
@@ -317,6 +380,7 @@ void sleepNow() {
     touchBack();
     net::suspend(false);
     lv_scr_load(previous);
+    lv_obj_clear_flag(lv_layer_top(), LV_OBJ_FLAG_HIDDEN);  // open menus and dialogs back
     lv_obj_del(lock);
     display::requestClean();
     lv_disp_trig_activity(nullptr);
@@ -328,19 +392,28 @@ void restart() {
     ESP.restart();
 }
 
-void powerOff() {
-    Serial.println("power: off");
+namespace {
+
+// Shows `text` and goes into deep sleep until BOOT.
+[[noreturn]] void off(const char *text) {
     setFast(true);
     lv_obj_t *scr = lv_obj_create(nullptr);
     lv_obj_t *l = lv_label_create(scr);
     lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(l, LV_SYMBOL_POWER "\n\nPowered off\n\nPress BOOT to start");
+    lv_label_set_text(l, text);
     lv_obj_center(l);
-    lv_scr_load(scr);
+    showOnly(scr);
     display::cleanNow();
     board::setKeyboardBacklight(0);
     deepSleep(false);  // BOOT only
+}
+
+}  // namespace
+
+void powerOff() {
+    Serial.println("power: off");
+    off(LV_SYMBOL_POWER "\n\nPowered off\n\nPress BOOT to start");
 }
 
 namespace {
@@ -398,6 +471,11 @@ void showMenu() {
 }
 
 uint32_t sleepAfterSeconds() { return sleepAfter; }
+
+void setReading(const String &title, int percent) {
+    readingTitle = title;
+    readingPercent = percent;
+}
 
 void setSleepAfterSeconds(uint32_t s) {
     sleepAfter = s;

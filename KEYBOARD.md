@@ -60,8 +60,6 @@ picks one and Sym + Backspace closes it unchanged.
   large black area gray, with a ghost where it was.) Long lists turn a page to keep it in view.
 - While a modifier is waiting for its key, a small **SYM** or **SHIFT** badge sits in the
   bottom-right corner; **ARROWS** while arrow mode is on.
-- Every press of a modifier gives one short blink of the keyboard light: a flash if the light is
-  off, a dip if it is on. It never changes whether the light is on.
 
 ## Cheat sheet
 
@@ -78,7 +76,7 @@ on from the keyboard. While touch is off, the touch chip is held in reset (it st
 
 ## Build order
 
-1. Foundation: focus groups per screen, the key rule, highlight, modifier badge and blink, Sym long
+1. Foundation: focus groups per screen, the key rule, highlight, modifier badge, Sym long
    press.
 2. Reader: library, reading, menu, chapters.
 3. Notes.

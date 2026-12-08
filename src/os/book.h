@@ -3,7 +3,8 @@
 // A book is converted once into plain text, cached in /Books/.cache:
 //   <file>.txt   UTF-8, one paragraph per line; a heading starts with \x01
 //   <file>.toc   chapters: "<offset>\t<title>" per line
-//   <file>.meta  "3\t<source size>\t<title>\t<author>" (redone if the size changes)
+//   <file>.meta  "5\t<source size>\t<title>\t<author>\t<language>" (redone if the size changes)
+//   recent       books opened, most recent first
 //   <file>.pos   where you are (byte offset in the .txt)
 //   <file>.p<n>  page starts for text size n (the Reader's cache)
 // The Reader then only deals with that text, whatever the source was.
@@ -24,7 +25,8 @@ struct Entry {
     int percent;    // read so far, -1 = not opened yet
 };
 
-std::vector<Entry> library();  // by title
+std::vector<Entry> library();  // recently opened first (most recent at the top), then by title
+void markOpened(const String &file);  // moves it to the top of the library
 
 struct Chapter {
     uint32_t offset;
@@ -56,6 +58,7 @@ struct Text {
     char *data = nullptr;
     uint32_t len = 0;
     String title;
+    bool english = true;  // hyphenate (English patterns only)
     std::vector<Chapter> chapters;
     ~Text();
 };

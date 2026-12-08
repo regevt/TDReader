@@ -27,6 +27,8 @@ void sleepNow();  // returns after waking up
 void restart();
 void powerOff();  // deep sleep; BOOT starts the device again
 void showMenu();  // Sleep / Restart / Power off
+// The book open in the Reader, shown on the lock screen ("" = none).
+void setReading(const String &title, int percent);
 
 // 0 = never.
 uint32_t sleepAfterSeconds();

@@ -10,7 +10,7 @@ namespace os::book {
 
 namespace {
 
-constexpr int kCacheVersion = 4;  // 4: chapter-list targets become headings
+constexpr int kCacheVersion = 5;  // 4: chapter-list targets become headings; 5: language
 constexpr uint32_t kMaxSource = 24u << 20;  // bigger EPUB/TXT files are refused
 constexpr uint32_t kMaxPart = 4u << 20;     // one file inside an EPUB, unpacked
 
@@ -492,7 +492,8 @@ void ensureCacheDir() {
 // Opens a file for reading only if it exists (SD.open logs an error otherwise).
 File openIfExists(const String &path) { return SD.exists(path) ? SD.open(path) : File(); }
 
-bool readMeta(const String &file, uint32_t &size, String &title) {
+// "<version>\t<source size>\t<title>\t<author>\t<language>"
+bool readMeta(const String &file, uint32_t &size, String &title, String *language = nullptr) {
     File f = openIfExists(cachePath(file, "meta"));
     if (!f) return false;
     const String line = f.readStringUntil('\n');
@@ -501,6 +502,8 @@ bool readMeta(const String &file, uint32_t &size, String &title) {
     if (a < 0 || b < 0 || line.substring(0, a).toInt() != kCacheVersion) return false;
     size = line.substring(a + 1, b).toInt();
     title = c < 0 ? line.substring(b + 1) : line.substring(b + 1, c);
+    const int d = c < 0 ? -1 : line.indexOf('\t', c + 1);
+    if (language) *language = d < 0 ? "" : line.substring(d + 1);
     return true;
 }
 
@@ -535,7 +538,7 @@ void remove(const String &file) {
 // ---------------------------------------------------------------- Converter
 
 struct Converter::Impl {
-    String file, title, author;
+    String file, title, author, language;
     uint32_t srcSize = 0;
     bool epub = false;
     File src;
@@ -593,6 +596,7 @@ bool Converter::Impl::open(String &err) {
     int at;
     if ((at = nextTag(opf, "dc:title", 0, tag)) >= 0 && textAt(opf, at).length()) title = textAt(opf, at);
     if ((at = nextTag(opf, "dc:creator", 0, tag)) >= 0) author = textAt(opf, at);
+    if ((at = nextTag(opf, "dc:language", 0, tag)) >= 0) language = textAt(opf, at);
 
     struct Item {
         String id, href, type, props;
@@ -789,7 +793,11 @@ void Converter::Impl::finish() {
     if (f) {
         title.replace('\t', ' ');
         author.replace('\t', ' ');
-        f.printf("%d\t%u\t%s\t%s\n", kCacheVersion, (unsigned)srcSize, title.c_str(), author.c_str());
+        language.replace('\t', ' ');
+        language.trim();
+        language.toLowerCase();
+        f.printf("%d\t%u\t%s\t%s\t%s\n", kCacheVersion, (unsigned)srcSize, title.c_str(), author.c_str(),
+                 language.c_str());
         f.close();
     }
 }
@@ -859,7 +867,10 @@ bool load(const String &file, Text &out) {
     }
     f.close();
     uint32_t size;
-    if (!readMeta(file, size, out.title)) out.title = baseName(file);
+    String language;
+    if (!readMeta(file, size, out.title, &language)) out.title = baseName(file);
+    // No language given (TXT files, some EPUBs): assume English.
+    out.english = language.isEmpty() || language.startsWith("en");
     out.chapters.clear();
     File t = openIfExists(cachePath(file, "toc"));
     while (t && t.available()) {
@@ -886,6 +897,33 @@ void savePosition(const String &file, uint32_t offset) {
     f.close();
 }
 
+// Books opened, most recent first: one file name per line.
+String recentPath() { return String(kCacheDir) + "/recent"; }
+
+std::vector<String> recent() {
+    std::vector<String> out;
+    File f = openIfExists(recentPath());
+    while (f && f.available()) {
+        String line = f.readStringUntil('\n');
+        line.trim();
+        if (line.length()) out.push_back(line);
+    }
+    if (f) f.close();
+    return out;
+}
+
+void markOpened(const String &file) {
+    std::vector<String> list = recent();
+    if (!list.empty() && list[0] == file) return;
+    list.erase(std::remove(list.begin(), list.end(), file), list.end());
+    list.insert(list.begin(), file);
+    ensureCacheDir();
+    File f = SD.open(recentPath(), FILE_WRITE);
+    if (!f) return;
+    for (const String &s : list) f.println(s);
+    f.close();
+}
+
 std::vector<Entry> library() {
     std::vector<Entry> out;
     File d = SD.open(kDir);
@@ -907,8 +945,17 @@ std::vector<Entry> library() {
         }
         out.push_back(e);
     }
-    std::sort(out.begin(), out.end(),
-              [](const Entry &a, const Entry &b) { return strcasecmp(a.title.c_str(), b.title.c_str()) < 0; });
+    // Recently opened first, most recent at the top; then the rest by title.
+    const std::vector<String> order = recent();
+    auto rank = [&](const Entry &e) {
+        const auto it = std::find(order.begin(), order.end(), e.file);
+        return it == order.end() ? INT32_MAX : (int)(it - order.begin());
+    };
+    std::sort(out.begin(), out.end(), [&](const Entry &a, const Entry &b) {
+        const int ra = rank(a), rb = rank(b);
+        if (ra != rb) return ra < rb;
+        return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
+    });
     return out;
 }
 

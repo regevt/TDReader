@@ -122,6 +122,8 @@ lv_obj_t *buildScreen(const App &app) {
     lv_obj_remove_style_all(content);
     lv_obj_set_size(content, LV_PCT(100), LV_VER_RES);
     lv_obj_set_style_pad_all(content, 8, 0);
+    lv_obj_set_style_pad_top(content, 1, 0);  // the top bar right at the top edge
+    lv_obj_set_style_pad_hor(content, 2, 0);  // and the whole width
     lv_obj_set_style_pad_gap(content, 6, 0);
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_clear_flag(content, LV_OBJ_FLAG_SCROLLABLE);  // no dragging: pages (see onSwipe)
@@ -298,7 +300,8 @@ lv_obj_t *questionButton(lv_obj_t *row, const char *text, lv_event_cb_t cb) {
 }
 }  // namespace
 
-void confirm(const char *text, void (*onYes)()) {
+// A Yes/No question, or with `message` one OK button.
+static void ask(const char *text, void (*onYes)(), bool message) {
     if (question) return;
     questionYes = onYes;
     question = lv_obj_create(lv_layer_top());  // a backdrop: touches outside do nothing
@@ -324,10 +327,17 @@ void confirm(const char *text, void (*onYes)()) {
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_gap(row, 10, 0);
-    questionButton(row, "Yes", onQuestionYes);
-    lv_group_focus_obj(questionButton(row, "No", onQuestionNo));
+    if (message) {
+        lv_group_focus_obj(questionButton(row, "OK", onQuestionNo));
+    } else {
+        questionButton(row, "Yes", onQuestionYes);
+        lv_group_focus_obj(questionButton(row, "No", onQuestionNo));
+    }
     display::requestClean();
 }
+
+void confirm(const char *text, void (*onYes)()) { ask(text, onYes, false); }
+void message(const char *text) { ask(text, nullptr, true); }
 
 lv_obj_t *section(lv_obj_t *parent, const char *title) {
     lv_obj_t *l = lv_label_create(parent);

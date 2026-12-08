@@ -19,24 +19,31 @@
 #include "hw/hw.h"
 #include "os/book.h"
 #include "os/display_port.h"
+#include "os/hyphen.h"
 #include "os/input_port.h"
 #include "os/power.h"
 #include "os/storage.h"
 
 extern "C" {
 LV_FONT_DECLARE(book_serif_15)
+LV_FONT_DECLARE(book_serif_16)
 LV_FONT_DECLARE(book_serif_18)
-LV_FONT_DECLARE(book_serif_22)
+LV_FONT_DECLARE(book_serif_bold_15)
+LV_FONT_DECLARE(book_serif_bold_16)
+LV_FONT_DECLARE(book_serif_bold_18)
 }
 
 namespace os::apps {
 
 namespace {
 
-const lv_font_t *const kFonts[] = {&book_serif_15, &book_serif_18, &book_serif_22};
+const lv_font_t *const kFonts[] = {&book_serif_15, &book_serif_16, &book_serif_18};
+const int kFontPx[] = {15, 16, 18};
+// Headings: the same size, bold.
+const lv_font_t *const kHeadingFonts[] = {&book_serif_bold_15, &book_serif_bold_16, &book_serif_bold_18};
 constexpr int kSizes = 3;
 constexpr int kIndentSpaces = 3;
-constexpr uint32_t kPagesMagic = 0x32474150;  // "PAG2": chapters on new pages, larger headings
+constexpr uint32_t kPagesMagic = 0x35474150;  // "PAG5": bold headings at the text size
 
 enum class View : uint8_t { Library, Preparing, Reading, Chapters } view = View::Library;
 
@@ -50,21 +57,27 @@ std::unique_ptr<book::Converter> converter;
 
 struct Layout {
     const lv_font_t *font = nullptr;   // the text
-    const lv_font_t *hfont = nullptr;  // headings: one size up (the same at the largest)
-    int sizeIndex = 1;
+    const lv_font_t *hfont = nullptr;  // headings (kHeadingFonts)
+    int sizeIndex = 2;
     int width = 0;   // text width in px
     int height = 0;  // text height in px
     int lineH = 0, headH = 0;
     int spaceW = 0, hspaceW = 0;
     int indent = 0;
+    int fullWidth = 0;  // justified lines reach this
     uint16_t w[0x180], hw[0x180];  // glyph widths for the common range
 } L;
 
-// A run of lines in one style: a page is one label per run.
-struct Run {
-    bool heading;
-    String text;  // lines joined by \n
+// One line of a page, as laid out: drawn by drawLines().
+struct Line {
+    uint32_t start, end;  // bytes of the text
+    int16_t y;
+    bool heading;  // bold, centred
+    bool indent;   // a paragraph's first line
+    bool justify;  // stretched to the full width (not a paragraph's last line)
+    bool hyphen;   // a word broken here: a "-" after it
 };
+std::vector<Line> shown;  // the page on screen
 
 std::vector<uint32_t> pages;  // page start offsets (complete once paginated)
 uint32_t paginatePos = 0;     // where pagination continues (paginating while < text->len)
@@ -73,17 +86,26 @@ int page = 0;
 uint32_t resumeAt = 0;  // offset to show once pages are ready
 
 lv_obj_t *pageObj = nullptr;
+lv_obj_t *footer = nullptr, *progressLabel = nullptr, *chapterLabel = nullptr;  // reading: the bottom line
 lv_obj_t *status = nullptr;  // preparing: progress text
 lv_obj_t *menu = nullptr, *gotoField = nullptr;
 uint32_t lastStatusMs = 0;
 constexpr lv_coord_t kHeaderH = 30;  // library and reading: battery, Notes, Settings
+constexpr lv_coord_t kFooterH = 16;  // reading: progress, on the screen's bottom edge
 lv_obj_t *batteryLabel = nullptr;
 lv_timer_t *batteryTimer = nullptr;
 
+// Saved as "textsize" (index into kFonts; 3 was 22 px, now 18); "size" was
+// the index when the sizes were 15, 18 and 22 px.
 int sizeIndex() {
     Preferences p;
     p.begin("reader", true);
-    const int s = p.getInt("size", 1);
+    int s = 2;  // 18 px
+    if (p.isKey("textsize")) s = p.getInt("textsize", 2);
+    else if (p.isKey("size")) {
+        static const int kOld[] = {0, 2, 2};
+        s = kOld[std::min(std::max((int)p.getInt("size", 1), 0), 2)];
+    }
     p.end();
     return std::min(std::max(s, 0), kSizes - 1);
 }
@@ -91,7 +113,7 @@ int sizeIndex() {
 void saveSizeIndex(int s) {
     Preferences p;
     p.begin("reader", false);
-    p.putInt("size", s);
+    p.putInt("textsize", s);
     p.end();
 }
 
@@ -110,13 +132,17 @@ int charW(uint32_t cp, bool heading) {
 }
 
 // Room under the header (and the gap after it).
-lv_coord_t bodyHeight() { return lv_obj_get_content_height(root) - kHeaderH - lv_obj_get_style_pad_row(root, 0); }
+lv_coord_t bodyHeight() {
+    return lv_obj_get_height(root) - lv_obj_get_style_pad_top(root, 0) - kHeaderH - lv_obj_get_style_pad_row(root, 0) -
+           kFooterH - 4;
+}
 
-// Text area: everything under the header (no footer: progress is in the library).
+// Text area: everything between the header and the footer (progress).
 void setupLayout(int s) {
+    lv_obj_update_layout(root);  // sizes are known (right after boot they aren't yet)
     L.sizeIndex = s;
     L.font = kFonts[s];
-    L.hfont = kFonts[std::min(s + 1, kSizes - 1)];
+    L.hfont = kHeadingFonts[s];
     for (uint32_t cp = 0; cp < 0x180; cp++) {
         L.w[cp] = cp < 0x20 ? 0 : lv_font_get_glyph_width(L.font, cp, 0);
         L.hw[cp] = cp < 0x20 ? 0 : lv_font_get_glyph_width(L.hfont, cp, 0);
@@ -124,7 +150,8 @@ void setupLayout(int s) {
     L.spaceW = L.w[' '];
     L.hspaceW = L.hw[' '];
     L.indent = kIndentSpaces * L.spaceW;
-    L.width = lv_obj_get_content_width(root) - 4;  // slack: a label must never wrap a line itself
+    L.fullWidth = lv_obj_get_content_width(root);
+    L.width = L.fullWidth - 4;  // slack
     L.height = bodyHeight();
     L.lineH = lv_font_get_line_height(L.font);
     L.headH = lv_font_get_line_height(L.hfont);
@@ -145,22 +172,45 @@ bool chapterStart(uint32_t pos) {
     return it != c.end() && it->offset == pos;
 }
 
+int textWidth(const char *t, uint32_t from, uint32_t to, bool heading) {
+    int w = 0;
+    for (uint32_t i = from; i < to;) w += charW(decode(t, to, i), heading);
+    return w;
+}
+
+// Where the word t[p..q) can be broken so that its first part, with a
+// hyphen, fits in `room` px: the end of that part, or p if nowhere. Uses the
+// English patterns on the word's letters (punctuation around them is
+// skipped), and breaks after a hyphen already in the word. Sets `addHyphen`.
+uint32_t breakWord(const char *t, uint32_t p, uint32_t q, int room, bool &addHyphen) {
+    uint32_t a = p, b = q;
+    while (a < b && !isalpha((uint8_t)t[a])) a++;
+    while (b > a && !isalpha((uint8_t)t[b - 1])) b--;
+    bool ok[hyphen::kMaxWord] = {};
+    bool letters = text->english && b > a && b - a <= (uint32_t)hyphen::kMaxWord;
+    for (uint32_t i = a; letters && i < b; i++) letters = isalpha((uint8_t)t[i]);
+    if (letters && !hyphen::points(t + a, b - a, ok)) letters = false;
+    for (uint32_t end = q - 1; end > p; end--) {  // the longest first part that fits
+        const bool afterDash = t[end - 1] == '-' && end - 1 > p;
+        const bool pattern = letters && end > a && end < b && ok[end - a - 1];
+        if (!afterDash && !pattern) continue;
+        if (textWidth(t, p, end, false) + (afterDash ? 0 : L.w['-']) <= room) {
+            addHyphen = !afterDash;
+            return end;
+        }
+    }
+    return p;
+}
+
 // Lays out one page starting at `pos`; returns where the next one starts.
-// With `out`, also gives the page's lines, in runs of text and heading.
-// Every chapter starts on a new page; headings are one size larger and
-// centred, with a blank line after them (and before, mid-page).
-uint32_t layoutPage(uint32_t pos, std::vector<Run> *out) {
+// With `out`, also gives the page's lines.
+// Every chapter starts on a new page; headings are bold (kHeadingFonts) and
+// centred, with a blank line after them (and before, mid-page). Text lines
+// are justified, with English words hyphenated where that fills a line.
+uint32_t layoutPage(uint32_t pos, std::vector<Line> *out) {
     const char *t = text->data;
     const uint32_t n = text->len;
-    auto emit = [&](bool heading, const String &line) {
-        if (!out) return;
-        if (out->empty() || out->back().heading != heading) {
-            out->push_back({heading, line});
-        } else {
-            out->back().text += '\n';
-            out->back().text += line;
-        }
-    };
+    if (out) out->clear();
     int y = 0;
     bool heading = pos < n && inHeading(pos);
     bool afterHeading = false;  // the paragraph before was a heading
@@ -170,15 +220,12 @@ uint32_t layoutPage(uint32_t pos, std::vector<Run> *out) {
             const bool h = t[pos] == '\x01';
             if (y > 0 && chapterStart(pos)) break;
             const bool blank = h && y > 0 && !afterHeading;
-            if (y + (h ? L.headH : L.lineH) + (blank ? L.lineH : 0) > L.height) break;
-            if (blank) {
-                emit(false, "");
-                y += L.lineH;
-            }
+            if (y > 0 && y + (h ? L.headH : L.lineH) + (blank ? L.lineH : 0) > L.height) break;
+            if (blank) y += L.lineH;
             heading = h;
             if (h) pos++;
             indent = !h;
-        } else if (y + (heading ? L.headH : L.lineH) > L.height) {
+        } else if (y > 0 && y + (heading ? L.headH : L.lineH) > L.height) {
             break;
         }
         // One line: as many words as fit.
@@ -186,7 +233,7 @@ uint32_t layoutPage(uint32_t pos, std::vector<Run> *out) {
         const uint32_t start = pos;
         int x = indent ? L.indent : 0;
         uint32_t end = pos, p = pos;
-        bool any = false;
+        bool any = false, hyphenated = false;
         while (p < n && t[p] != '\n') {
             uint32_t q = p;
             int w = 0;
@@ -199,7 +246,14 @@ uint32_t layoutPage(uint32_t pos, std::vector<Run> *out) {
                 if (p < n && t[p] == ' ') p++;
                 continue;
             }
-            if (!any) {  // one word wider than the line: break it
+            if (any && !heading) {  // the next word doesn't fit: break it with a hyphen?
+                bool addHyphen = false;
+                const uint32_t cut = breakWord(t, p, q, L.width - x - spaceW, addHyphen);
+                if (cut > p) {
+                    end = p = cut;
+                    hyphenated = addHyphen;
+                }
+            } else if (!any) {  // one word wider than the line: break it anywhere
                 q = p;
                 w = 0;
                 while (q < n && t[q] != ' ' && t[q] != '\n') {
@@ -214,20 +268,13 @@ uint32_t layoutPage(uint32_t pos, std::vector<Run> *out) {
             break;
         }
         if (p == start && p < n && t[p] != '\n') end = p = start + 1;  // always move on
-        if (out) {
-            String line = indent ? "   " : "";
-            for (uint32_t i = start; i < end; i++) line += t[i];
-            emit(heading, line);
-        }
-        y += heading ? L.headH : L.lineH;
         const bool paraEnd = p >= n || t[p] == '\n';
+        if (out) out->push_back({start, end, (int16_t)y, heading, indent, !heading && !paraEnd, hyphenated});
+        y += heading ? L.headH : L.lineH;
         pos = paraEnd && p < n ? p + 1 : p;
         if (paraEnd) {
             afterHeading = heading;
-            if (heading && pos < n && y + L.lineH <= L.height && !(pos < n && t[pos] == '\x01')) {
-                emit(false, "");  // a blank line after a heading (not between two)
-                y += L.lineH;
-            }
+            if (heading && pos < n && y + L.lineH <= L.height && t[pos] != '\x01') y += L.lineH;  // blank after
         }
     }
     return pos;
@@ -293,9 +340,11 @@ lv_obj_t *keysHint = nullptr;  // the library's bottom line
 
 void resetPage() {
     stopBatteryTimer();
-    pageObj = status = nullptr;
+    pageObj = status = progressLabel = chapterLabel = nullptr;
     if (keysHint) lv_obj_del(keysHint);
     keysHint = nullptr;
+    if (footer) lv_obj_del(footer);
+    footer = nullptr;
     lv_obj_set_style_pad_bottom(root, 8, 0);
     lv_obj_clean(root);
     lv_obj_scroll_to_y(root, 0, LV_ANIM_OFF);
@@ -319,8 +368,31 @@ void showStatus(const String &s) {
     }
 }
 
-void openError(const String &why) {
+// The book being read, kept across restarts (deep sleep wakes into it).
+void rememberBook(const String &f) {
+    Preferences p;
+    p.begin("reader", false);
+    p.putString("open", f);
+    p.end();
+}
+
+String rememberedBook() {
+    Preferences p;
+    p.begin("reader", true);
+    const String f = p.getString("open", "");
+    p.end();
+    return f;
+}
+
+// Closing a book on purpose (back to the library): nothing to reopen.
+void leaveBook() {
     closeBook();
+    rememberBook("");
+    power::setReading("", -1);
+}
+
+void openError(const String &why) {
+    leaveBook();
     showLibrary();
     ui::note(root, ("Could not open the book: " + why).c_str());
 }
@@ -399,6 +471,8 @@ void startPagination(uint32_t keepOffset) {
 void openBook(const String &f) {
     closeBook();
     file = f;
+    rememberBook(f);
+    book::markOpened(f);
     converter.reset(new book::Converter(file));
     if (!converter->ok()) {
         const String why = converter->error();
@@ -430,21 +504,89 @@ String chapterAt(uint32_t offset) {
     return title;
 }
 
+// Draws `shown` (the page's lines) word by word: a justified line gets its
+// spare width spread over the gaps between its words.
+void drawLines(lv_event_t *e) {
+    if (!text) return;
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    lv_area_t box;
+    lv_obj_get_content_coords(lv_event_get_target(e), &box);
+    const char *t = text->data;
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.color = lv_color_black();
+    d.flag = LV_TEXT_FLAG_EXPAND;  // never wrap
+    String word;
+    auto draw = [&](int x, int y, const String &s) {
+        const lv_area_t a = {(lv_coord_t)(box.x1 + x), (lv_coord_t)(box.y1 + y), (lv_coord_t)(box.x2 + 200),
+                             (lv_coord_t)(box.y1 + y + lv_font_get_line_height(d.font))};
+        lv_draw_label(ctx, &d, &a, s.c_str(), nullptr);
+    };
+    for (const Line &l : shown) {
+        d.font = l.heading ? L.hfont : L.font;
+        int x = l.indent ? L.indent : 0;
+        if (!l.justify) {
+            word = "";
+            for (uint32_t i = l.start; i < l.end; i++) word += t[i];
+            if (l.hyphen) word += '-';
+            if (l.heading) x = (L.fullWidth - textWidth(t, l.start, l.end, true)) / 2;
+            draw(std::max(x, 0), l.y, word);
+            continue;
+        }
+        // Justified: the width of the words, and what is left for the gaps.
+        int words = 0, used = l.hyphen ? L.w['-'] : 0;
+        for (uint32_t i = l.start; i < l.end;) {
+            uint32_t j = i;
+            while (j < l.end && t[j] != ' ') j++;
+            used += textWidth(t, i, j, false);
+            words++;
+            i = j + 1;
+        }
+        const int gaps = words - 1;
+        const int spare = std::max(0, L.fullWidth - x - used);
+        int k = 0;
+        for (uint32_t i = l.start; i < l.end; k++) {
+            uint32_t j = i;
+            while (j < l.end && t[j] != ' ') j++;
+            word = "";
+            for (uint32_t c = i; c < j; c++) word += t[c];
+            if (j >= l.end && l.hyphen) word += '-';
+            draw(x, l.y, word);
+            x += textWidth(t, i, j, false);
+            if (gaps > 0) x += spare / gaps + (k < spare % gaps ? 1 : 0);
+            i = j + 1;
+        }
+    }
+}
+
+// The footer: the book read so far, and the pages after this one in the
+// chapter. Also tells the lock screen.
+
+void updateProgress() {
+    const int pct = text->len ? (int)((uint64_t)pages[page] * 100 / text->len) : 0;
+    power::setReading(text->title, pct);
+    if (!progressLabel) return;
+    uint32_t next = UINT32_MAX;  // where the next chapter starts
+    for (const book::Chapter &c : text->chapters) {
+        if (c.offset > pages[page]) {
+            next = c.offset;
+            break;
+        }
+    }
+    const int last = next == UINT32_MAX ? (int)pages.size() - 1 : pageOf(next) - 1;
+    const int left = last - page;
+    lv_label_set_text_fmt(progressLabel, "%d%%", pct);
+    if (text->chapters.empty()) lv_label_set_text(chapterLabel, "");
+    else if (left <= 0) lv_label_set_text(chapterLabel, "Last page of chapter");
+    else if (left == 1) lv_label_set_text(chapterLabel, "1 page left in chapter");
+    else lv_label_set_text_fmt(chapterLabel, "%d pages left in chapter", left);
+}
+
 void drawPage() {
     if (!pageObj || pages.empty()) return;
-    std::vector<Run> runs;
-    layoutPage(pages[page], &runs);
-    lv_obj_clean(pageObj);
-    for (const Run &r : runs) {
-        lv_obj_t *l = lv_label_create(pageObj);
-        lv_obj_set_style_text_font(l, r.heading ? L.hfont : L.font, 0);
-        lv_obj_set_style_text_line_space(l, 0, 0);  // lines exactly as layoutPage() counts them
-        lv_obj_set_width(l, LV_PCT(100));
-        lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
-        if (r.heading) lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(l, r.text.c_str());
-        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    }
+    layoutPage(pages[page], &shown);
+    lv_obj_invalidate(pageObj);
+    updateProgress();
 }
 
 void turn(int by) {
@@ -484,7 +626,7 @@ void closeBook();
 void onSettings(lv_event_t *) { shell::open(settings()); }
 
 void onLibraryLink(lv_event_t *) {
-    closeBook();
+    leaveBook();
     showLibrary();
 }
 void onNotes(lv_event_t *) { shell::open(notes()); }
@@ -506,7 +648,7 @@ lv_obj_t *headerButton(lv_obj_t *row, const char *symbol, lv_event_cb_t cb) {
 // Top of the library and of every page: on the left a title, or with
 // `link` a tappable "< Library"; on the right the battery level, then small
 // Notes and Settings buttons.
-void addHeader(const char *title, const lv_font_t *font, lv_event_cb_t link = nullptr) {
+lv_obj_t *addHeader(const char *title, const lv_font_t *font, lv_event_cb_t link = nullptr) {
     lv_obj_t *row = lv_obj_create(root);
     lv_obj_remove_style_all(row);
     lv_obj_set_size(row, LV_PCT(100), kHeaderH);
@@ -537,6 +679,7 @@ void addHeader(const char *title, const lv_font_t *font, lv_event_cb_t link = nu
         lv_obj_set_ext_click_area(t, 8);
         lv_obj_add_event_cb(t, link, LV_EVENT_CLICKED, nullptr);
     }
+    return t;
 }
 
 
@@ -551,7 +694,22 @@ void showReading() {
     lv_obj_clear_flag(pageObj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(pageObj, onPageTap, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_set_flex_flow(pageObj, LV_FLEX_FLOW_COLUMN);  // one label per run of lines
+    lv_obj_add_event_cb(pageObj, drawLines, LV_EVENT_DRAW_MAIN, nullptr);
+
+    // On the screen (not in the page's content), at the very bottom.
+    footer = lv_obj_create(lv_obj_get_screen(root));
+    lv_obj_remove_style_all(footer);
+    lv_obj_set_size(footer, lv_obj_get_content_width(root), kFooterH);
+    lv_obj_align(footer, LV_ALIGN_BOTTOM_MID, 0, -1);
+    lv_obj_clear_flag(footer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    progressLabel = lv_label_create(footer);
+    chapterLabel = lv_label_create(footer);
+    for (lv_obj_t *l : {progressLabel, chapterLabel}) {
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_label_set_text(l, "");
+    }
+    lv_obj_align(progressLabel, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_align(chapterLabel, LV_ALIGN_RIGHT_MID, 0, 0);
     drawPage();
 }
 
@@ -567,16 +725,13 @@ lv_obj_t *menuButton(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
     return b;
 }
 
-void resize(int by) {
-    const int s = std::min(std::max(L.sizeIndex + by, 0), kSizes - 1);
-    if (s == L.sizeIndex) return;
+void onSize(lv_event_t *e) {
+    const int s = (int)(intptr_t)lv_event_get_user_data(e);
     closeMenu();
+    if (s == L.sizeIndex) return;
     saveSizeIndex(s);
     startPagination(pages.empty() ? 0 : pages[page]);
 }
-
-void onSmaller(lv_event_t *) { resize(-1); }
-void onLarger(lv_event_t *) { resize(1); }
 void onBackdrop(lv_event_t *e) {
     if (lv_event_get_target(e) == menu) closeMenu();  // a tap outside the box
 }
@@ -634,10 +789,24 @@ void showMenu() {
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_gap(row, 8, 0);
-    lv_obj_t *b = menuButton(row, "A -", onSmaller);
-    lv_obj_set_flex_grow(b, 1);
-    b = menuButton(row, "A +", onLarger);
-    lv_obj_set_flex_grow(b, 1);
+    // Text size: one button per size, in its own font; the current one underlined.
+    lv_obj_t *current = nullptr;
+    for (int i = 0; i < kSizes; i++) {
+        lv_obj_t *b = lv_btn_create(row);
+        lv_obj_set_height(b, 36);
+        lv_obj_set_flex_grow(b, 1);
+        lv_obj_set_style_pad_hor(b, 0, 0);
+        lv_obj_add_event_cb(b, onSize, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *l = lv_label_create(b);
+        lv_obj_set_style_text_font(l, kFonts[i], 0);
+        lv_label_set_text_fmt(l, "Aa %d", kFontPx[i]);
+        if (i == L.sizeIndex) {
+            lv_obj_set_style_text_decor(l, LV_TEXT_DECOR_UNDERLINE, 0);
+            current = b;
+        }
+        lv_obj_center(l);
+    }
+    lv_obj_t *b = nullptr;
 
     if (!text->chapters.empty()) menuButton(box, LV_SYMBOL_LIST "  Chapters", onMenuChapters);
 
@@ -659,6 +828,7 @@ void showMenu() {
     b = menuButton(row, "Go", onGoto);
     lv_obj_set_width(b, 56);
     lv_group_remove_obj(b);  // keys: Enter in the field
+    lv_group_focus_obj(current);  // keys start on the current size
     display::requestClean();
 }
 
@@ -777,7 +947,10 @@ String toDelete;
 
 void deleteBook() {
     book::remove(toDelete);
-    if (toDelete == file) file = "";
+    if (toDelete == file) {
+        file = "";
+        rememberBook("");
+    }
     showLibrary();
 }
 
@@ -824,7 +997,7 @@ bool onKey(char c) {
                 case 'm': showMenu(); return true;
                 case 'c': showChapters(); return true;
                 case 'l':
-                    closeBook();
+                    leaveBook();
                     showLibrary();
                     return true;
                 case hw::kKeyEnter: return true;  // nothing while reading
@@ -863,7 +1036,7 @@ bool onBack() {
         return true;
     }
     if (view == View::Reading || view == View::Preparing) {
-        closeBook();
+        leaveBook();
         showLibrary();
         return true;
     }
@@ -874,7 +1047,7 @@ bool onBack() {
 void onScreenLoaded(lv_event_t *) { updateBattery(nullptr); }
 
 void onDeleted(lv_event_t *) {
-    keysHint = nullptr;  // goes with the screen
+    keysHint = footer = nullptr;  // go with the screen
     stopBatteryTimer();
     closeBook();
     if (menu) lv_obj_del(menu);
@@ -893,6 +1066,12 @@ void buildReader(lv_obj_t *content) {
     shell::setSwipeHandler(onSwipe);
     shell::setKeyHandler(onKey);
     shell::setHelp(help);
+    // Back where we were: the book open before a restart (deep sleep), if it is still there.
+    const String last = rememberedBook();
+    if (last.length() && storage::sdAvailable(true) && SD.exists(String(book::kDir) + "/" + last)) {
+        openBook(last);
+        return;
+    }
     showLibrary();
 }
 

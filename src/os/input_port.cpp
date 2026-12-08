@@ -2,7 +2,6 @@
 
 #include <Preferences.h>
 
-#include "board.h"
 #include "features.h"
 #include "hw/hw.h"
 #include "shell.h"
@@ -71,9 +70,7 @@ uint32_t translate(char c) {
 }
 
 // Modifier feedback: a badge in the corner while one waits for its key (or
-// arrow mode is on), and
-// one short blink of the keyboard light on every press (the light itself
-// stays as it was).
+// arrow mode is on).
 lv_obj_t *badge = nullptr;
 
 void showModifiers() {
@@ -99,16 +96,6 @@ void showModifiers() {
     else lv_label_set_text(badge, one);
     lv_obj_clear_flag(badge, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(badge);
-}
-
-void endBlink(lv_timer_t *) {
-    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? board::kKeyboardLightOn : 0);
-}
-
-void blink() {
-    board::setKeyboardBacklight(features::enabled(features::KeyBacklight) ? 0 : board::kKeyboardLightOn);
-    lv_timer_t *t = lv_timer_create(endBlink, 150, nullptr);
-    lv_timer_set_repeat_count(t, 1);
 }
 
 // A short message at the bottom of the screen (e.g. "Touch off").
@@ -150,8 +137,6 @@ uint32_t route(char c) {
     const bool typing = isTextarea(focused) && (!menuField || lv_group_get_editing(g));
     switch (c) {
         case hw::kKeyModifier:
-            blink();
-            return 0;
         case hw::kKeyOther:
             return 0;
         case hw::kKeyLight:  // as the Settings switch

@@ -61,6 +61,8 @@ void closeModal(lv_obj_t *root);
 bool modalOpen();
 // A Yes/No question, No selected. onYes runs after it closed.
 void confirm(const char *question, void (*onYes)());
+// A message with one OK button (Enter or Sym + Backspace closes it).
+void message(const char *text);
 // A text box inside a menu: just an item until Enter starts typing in it.
 void menuField(lv_obj_t *textarea);
 bool isMenuField(lv_obj_t *obj);
