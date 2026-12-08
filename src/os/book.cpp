@@ -10,7 +10,7 @@ namespace os::book {
 
 namespace {
 
-constexpr int kCacheVersion = 3;
+constexpr int kCacheVersion = 4;  // 4: chapter-list targets become headings
 constexpr uint32_t kMaxSource = 24u << 20;  // bigger EPUB/TXT files are refused
 constexpr uint32_t kMaxPart = 4u << 20;     // one file inside an EPUB, unpacked
 
@@ -351,16 +351,21 @@ struct Writer {
     uint32_t offset = 0;
     String para;
     bool heading = false;
+    // The chapter list points here: the next paragraph is the chapter's
+    // title if it is short (many EPUBs set titles as plain paragraphs).
+    bool chapterTitle = false;
+    static constexpr unsigned kMaxTitle = 100;  // bytes
     void flush() {
         para.trim();
         if (para.length()) {
-            if (heading) {
+            if (heading || (chapterTitle && para.length() <= kMaxTitle)) {
                 out.write('\x01');
                 offset++;
             }
             out.print(para);
             out.write('\n');
             offset += para.length() + 1;
+            chapterTitle = false;  // only the first paragraph written after the target
         }
         para = "";
         heading = false;
@@ -422,7 +427,10 @@ void htmlToText(const char *doc, Writer &w, const std::vector<String> &anchors, 
                 const String tag = range(p, end - p + 1);
                 const String id = attr(tag, "id");
                 for (size_t i = 0; id.length() && i < anchors.size(); i++)
-                    if (anchors[i] == id && found[i] == UINT32_MAX) found[i] = w.next();
+                    if (anchors[i] == id && found[i] == UINT32_MAX) {
+                        found[i] = w.next();
+                        w.chapterTitle = true;
+                    }
             }
             if (tagIs(name, n, kBlock)) {
                 w.flush();
@@ -680,6 +688,7 @@ bool Converter::Impl::epubStep(String &err) {
         if (targets[i].file != part || targets[i].offset >= 0) continue;
         if (targets[i].anchor.isEmpty()) {
             targets[i].offset = w.next();
+            w.chapterTitle = true;
         } else {
             anchors.push_back(targets[i].anchor);
             which.push_back(i);

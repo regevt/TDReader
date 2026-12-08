@@ -4,13 +4,11 @@
 #include "apps.h"
 #include "hw/hw.h"
 #include "os/display_port.h"
-#include "os/power.h"
 
 namespace os::apps {
 
 namespace {
 
-lv_obj_t *awakeUse, *asleepUse;
 lv_obj_t *battery, *voltage, *current, *capacity, *temp, *charger, *usb, *uptime, *heap, *psram;
 lv_timer_t *timer = nullptr;
 
@@ -28,18 +26,6 @@ void refresh(lv_timer_t *) {
         snprintf(buf, sizeof buf, "%.1f C", b.tempC);
         lv_label_set_text(temp, buf);
     }
-    const power::Usage u = power::usage();
-    auto use = [&](lv_obj_t *label, float ma, uint32_t minutes) {
-        if (ma < 0) {
-            lv_label_set_text(label, "measuring...");
-            return;
-        }
-        snprintf(buf, sizeof buf, "%.1f mA (%luh %02lum)", ma, (unsigned long)(minutes / 60),
-                 (unsigned long)(minutes % 60));
-        lv_label_set_text(label, buf);
-    };
-    use(awakeUse, u.awakeMa, u.awakeMinutes);
-    use(asleepUse, u.asleepMa, u.asleepMinutes);
     lv_label_set_text(charger, b.charger);
     lv_label_set_text(usb, b.usb ? "connected" : "no");
     const uint32_t s = millis() / 1000;
@@ -68,9 +54,6 @@ void buildSystem(lv_obj_t *content) {
     temp = ui::infoRow(content, "Temperature", "");
     charger = ui::infoRow(content, "Charger", "");
     usb = ui::infoRow(content, "USB power", "");
-    ui::section(content, "Average use (on battery)");
-    awakeUse = ui::infoRow(content, "Awake", "");
-    asleepUse = ui::infoRow(content, "Asleep", "");
     ui::section(content, "System");
     uptime = ui::infoRow(content, "Uptime", "");
     heap = ui::infoRow(content, "Free RAM", "");

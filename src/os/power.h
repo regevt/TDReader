@@ -38,13 +38,4 @@ void keepFast(uint32_t ms = 1000);
 // the clock must not change while it runs).
 void holdFast(bool on);
 
-// Average battery draw measured on battery; -1 = not measured yet.
-struct Usage {
-    float awakeMa;
-    uint32_t awakeMinutes;
-    float asleepMa;
-    uint32_t asleepMinutes;
-};
-Usage usage();
-
 }  // namespace os::power

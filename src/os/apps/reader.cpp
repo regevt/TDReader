@@ -36,7 +36,7 @@ namespace {
 const lv_font_t *const kFonts[] = {&book_serif_15, &book_serif_18, &book_serif_22};
 constexpr int kSizes = 3;
 constexpr int kIndentSpaces = 3;
-constexpr uint32_t kPagesMagic = 0x31474150;  // "PAG1"
+constexpr uint32_t kPagesMagic = 0x32474150;  // "PAG2": chapters on new pages, larger headings
 
 enum class View : uint8_t { Library, Preparing, Reading, Chapters } view = View::Library;
 
@@ -49,14 +49,22 @@ std::unique_ptr<book::Converter> converter;
 // ---------------------------------------------------------------- layout
 
 struct Layout {
-    const lv_font_t *font = nullptr;
+    const lv_font_t *font = nullptr;   // the text
+    const lv_font_t *hfont = nullptr;  // headings: one size up (the same at the largest)
     int sizeIndex = 1;
-    int width = 0;      // text width in px
-    int maxLines = 0;
-    int spaceW = 0;
+    int width = 0;   // text width in px
+    int height = 0;  // text height in px
+    int lineH = 0, headH = 0;
+    int spaceW = 0, hspaceW = 0;
     int indent = 0;
-    uint16_t w[0x180];  // glyph widths for the common range
+    uint16_t w[0x180], hw[0x180];  // glyph widths for the common range
 } L;
+
+// A run of lines in one style: a page is one label per run.
+struct Run {
+    bool heading;
+    String text;  // lines joined by \n
+};
 
 std::vector<uint32_t> pages;  // page start offsets (complete once paginated)
 uint32_t paginatePos = 0;     // where pagination continues (paginating while < text->len)
@@ -64,7 +72,7 @@ bool paginating = false;
 int page = 0;
 uint32_t resumeAt = 0;  // offset to show once pages are ready
 
-lv_obj_t *pageObj = nullptr, *pageLabel = nullptr;
+lv_obj_t *pageObj = nullptr;
 lv_obj_t *status = nullptr;  // preparing: progress text
 lv_obj_t *menu = nullptr, *gotoField = nullptr;
 uint32_t lastStatusMs = 0;
@@ -96,7 +104,10 @@ uint32_t decode(const char *t, uint32_t n, uint32_t &i) {
     return cp;
 }
 
-int charW(uint32_t cp) { return cp < 0x180 ? L.w[cp] : lv_font_get_glyph_width(L.font, cp, 0); }
+int charW(uint32_t cp, bool heading) {
+    if (cp < 0x180) return heading ? L.hw[cp] : L.w[cp];
+    return lv_font_get_glyph_width(heading ? L.hfont : L.font, cp, 0);
+}
 
 // Room under the header (and the gap after it).
 lv_coord_t bodyHeight() { return lv_obj_get_content_height(root) - kHeaderH - lv_obj_get_style_pad_row(root, 0); }
@@ -105,13 +116,18 @@ lv_coord_t bodyHeight() { return lv_obj_get_content_height(root) - kHeaderH - lv
 void setupLayout(int s) {
     L.sizeIndex = s;
     L.font = kFonts[s];
-    for (uint32_t cp = 0; cp < 0x180; cp++) L.w[cp] = cp < 0x20 ? 0 : lv_font_get_glyph_width(L.font, cp, 0);
+    L.hfont = kFonts[std::min(s + 1, kSizes - 1)];
+    for (uint32_t cp = 0; cp < 0x180; cp++) {
+        L.w[cp] = cp < 0x20 ? 0 : lv_font_get_glyph_width(L.font, cp, 0);
+        L.hw[cp] = cp < 0x20 ? 0 : lv_font_get_glyph_width(L.hfont, cp, 0);
+    }
     L.spaceW = L.w[' '];
+    L.hspaceW = L.hw[' '];
     L.indent = kIndentSpaces * L.spaceW;
-    const lv_coord_t w = lv_obj_get_content_width(root);
-    const lv_coord_t h = bodyHeight();
-    L.width = w - 4;  // slack: the label must never wrap a line itself
-    L.maxLines = std::max(1, (int)(h / lv_font_get_line_height(L.font)));
+    L.width = lv_obj_get_content_width(root) - 4;  // slack: a label must never wrap a line itself
+    L.height = bodyHeight();
+    L.lineH = lv_font_get_line_height(L.font);
+    L.headH = lv_font_get_line_height(L.hfont);
 }
 
 // Is the paragraph that contains `pos` a heading?
@@ -121,36 +137,61 @@ bool inHeading(uint32_t pos) {
     return t[pos] == '\x01';
 }
 
+// A chapter (from the book's chapter list) starts at `pos`.
+bool chapterStart(uint32_t pos) {
+    const auto &c = text->chapters;
+    const auto it = std::lower_bound(c.begin(), c.end(), pos,
+                                     [](const book::Chapter &ch, uint32_t p) { return ch.offset < p; });
+    return it != c.end() && it->offset == pos;
+}
+
 // Lays out one page starting at `pos`; returns where the next one starts.
-// With `out`, also builds the page's text (lines joined by \n).
-uint32_t layoutPage(uint32_t pos, String *out) {
+// With `out`, also gives the page's lines, in runs of text and heading.
+// Every chapter starts on a new page; headings are one size larger and
+// centred, with a blank line after them (and before, mid-page).
+uint32_t layoutPage(uint32_t pos, std::vector<Run> *out) {
     const char *t = text->data;
     const uint32_t n = text->len;
-    int lines = 0;
+    auto emit = [&](bool heading, const String &line) {
+        if (!out) return;
+        if (out->empty() || out->back().heading != heading) {
+            out->push_back({heading, line});
+        } else {
+            out->back().text += '\n';
+            out->back().text += line;
+        }
+    };
+    int y = 0;
     bool heading = pos < n && inHeading(pos);
-    while (lines < L.maxLines && pos < n) {
-        const bool paraStart = pos == 0 || t[pos - 1] == '\n';
-        if (paraStart) {
-            heading = t[pos] == '\x01';
-            if (heading) {
-                if (lines > 0) {  // a blank line before a heading
-                    if (lines + 2 > L.maxLines) break;
-                    if (out) *out += '\n';
-                    lines++;
-                }
-                pos++;
+    bool afterHeading = false;  // the paragraph before was a heading
+    while (pos < n) {
+        bool indent = false;
+        if (pos == 0 || t[pos - 1] == '\n') {  // a paragraph starts
+            const bool h = t[pos] == '\x01';
+            if (y > 0 && chapterStart(pos)) break;
+            const bool blank = h && y > 0 && !afterHeading;
+            if (y + (h ? L.headH : L.lineH) + (blank ? L.lineH : 0) > L.height) break;
+            if (blank) {
+                emit(false, "");
+                y += L.lineH;
             }
+            heading = h;
+            if (h) pos++;
+            indent = !h;
+        } else if (y + (heading ? L.headH : L.lineH) > L.height) {
+            break;
         }
         // One line: as many words as fit.
+        const int spaceW = heading ? L.hspaceW : L.spaceW;
         const uint32_t start = pos;
-        int x = paraStart && !heading ? L.indent : 0;
+        int x = indent ? L.indent : 0;
         uint32_t end = pos, p = pos;
         bool any = false;
         while (p < n && t[p] != '\n') {
             uint32_t q = p;
             int w = 0;
-            while (q < n && t[q] != ' ' && t[q] != '\n') w += charW(decode(t, n, q));
-            const int need = (any ? L.spaceW : 0) + w;
+            while (q < n && t[q] != ' ' && t[q] != '\n') w += charW(decode(t, n, q), heading);
+            const int need = (any ? spaceW : 0) + w;
             if (x + need <= L.width) {
                 x += need;
                 any = true;
@@ -163,7 +204,7 @@ uint32_t layoutPage(uint32_t pos, String *out) {
                 w = 0;
                 while (q < n && t[q] != ' ' && t[q] != '\n') {
                     uint32_t i = q;
-                    const int cw = charW(decode(t, n, i));
+                    const int cw = charW(decode(t, n, i), heading);
                     if (x + w + cw > L.width && q > p) break;
                     w += cw;
                     q = i;
@@ -174,16 +215,19 @@ uint32_t layoutPage(uint32_t pos, String *out) {
         }
         if (p == start && p < n && t[p] != '\n') end = p = start + 1;  // always move on
         if (out) {
-            if (paraStart && !heading) out->concat("   ");
-            for (uint32_t i = start; i < end; i++) *out += t[i];
-            *out += '\n';
+            String line = indent ? "   " : "";
+            for (uint32_t i = start; i < end; i++) line += t[i];
+            emit(heading, line);
         }
-        lines++;
+        y += heading ? L.headH : L.lineH;
         const bool paraEnd = p >= n || t[p] == '\n';
         pos = paraEnd && p < n ? p + 1 : p;
-        if (paraEnd && heading && lines < L.maxLines && pos < n) {  // and a blank line after
-            if (out) *out += '\n';
-            lines++;
+        if (paraEnd) {
+            afterHeading = heading;
+            if (heading && pos < n && y + L.lineH <= L.height && !(pos < n && t[pos] == '\x01')) {
+                emit(false, "");  // a blank line after a heading (not between two)
+                y += L.lineH;
+            }
         }
     }
     return pos;
@@ -196,7 +240,7 @@ bool loadPages() {
     if (!f) return false;
     uint32_t hdr[4];
     bool ok = f.read((uint8_t *)hdr, sizeof hdr) == sizeof hdr && hdr[0] == kPagesMagic && hdr[1] == text->len &&
-              hdr[2] == (uint32_t)L.width && hdr[3] == (uint32_t)L.maxLines;
+              hdr[2] == (uint32_t)L.width && hdr[3] == (uint32_t)L.height;
     if (ok) {
         const size_t count = (f.size() - sizeof hdr) / 4;
         pages.resize(count);
@@ -210,7 +254,7 @@ bool loadPages() {
 void savePages() {
     File f = SD.open(pagesPath(), FILE_WRITE);
     if (!f) return;
-    const uint32_t hdr[4] = {kPagesMagic, text->len, (uint32_t)L.width, (uint32_t)L.maxLines};
+    const uint32_t hdr[4] = {kPagesMagic, text->len, (uint32_t)L.width, (uint32_t)L.height};
     f.write((const uint8_t *)hdr, sizeof hdr);
     f.write((const uint8_t *)pages.data(), pages.size() * 4);
     f.close();
@@ -249,7 +293,7 @@ lv_obj_t *keysHint = nullptr;  // the library's bottom line
 
 void resetPage() {
     stopBatteryTimer();
-    pageObj = pageLabel = status = nullptr;
+    pageObj = status = nullptr;
     if (keysHint) lv_obj_del(keysHint);
     keysHint = nullptr;
     lv_obj_set_style_pad_bottom(root, 8, 0);
@@ -387,11 +431,20 @@ String chapterAt(uint32_t offset) {
 }
 
 void drawPage() {
-    if (!pageLabel || pages.empty()) return;
-    String s;
-    layoutPage(pages[page], &s);
-    if (s.endsWith("\n")) s.remove(s.length() - 1);
-    lv_label_set_text(pageLabel, s.c_str());
+    if (!pageObj || pages.empty()) return;
+    std::vector<Run> runs;
+    layoutPage(pages[page], &runs);
+    lv_obj_clean(pageObj);
+    for (const Run &r : runs) {
+        lv_obj_t *l = lv_label_create(pageObj);
+        lv_obj_set_style_text_font(l, r.heading ? L.hfont : L.font, 0);
+        lv_obj_set_style_text_line_space(l, 0, 0);  // lines exactly as layoutPage() counts them
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+        if (r.heading) lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(l, r.text.c_str());
+        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    }
 }
 
 void turn(int by) {
@@ -498,12 +551,7 @@ void showReading() {
     lv_obj_clear_flag(pageObj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(pageObj, onPageTap, LV_EVENT_CLICKED, nullptr);
 
-    pageLabel = lv_label_create(pageObj);
-    lv_obj_set_style_text_font(pageLabel, L.font, 0);
-    lv_obj_set_style_text_line_space(pageLabel, 0, 0);  // lines exactly as layoutPage() counts them
-    lv_obj_set_width(pageLabel, LV_PCT(100));
-    lv_label_set_long_mode(pageLabel, LV_LABEL_LONG_CLIP);
-    lv_obj_align(pageLabel, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_set_flex_flow(pageObj, LV_FLEX_FLOW_COLUMN);  // one label per run of lines
     drawPage();
 }
 

@@ -130,10 +130,7 @@ static void handleCommand(String line) {
     }
     if (cmd == "power") {  // charger registers and gauge readings
         hw::printPower(Serial);
-        const os::power::Usage u = os::power::usage();
-        Serial.printf("  cpu %lu MHz; average awake %.1f mA over %lu min, asleep %.1f mA over %lu min\n",
-                      (unsigned long)getCpuFrequencyMhz(), u.awakeMa, (unsigned long)u.awakeMinutes, u.asleepMa,
-                      (unsigned long)u.asleepMinutes);
+        Serial.printf("  cpu %lu MHz\n", (unsigned long)getCpuFrequencyMhz());
         Serial.print("  bq25896:");
         for (uint8_t r = 0; r <= 0x14; r++) {
             Wire.beginTransmission(I2C_ADDR_BQ25896);

@@ -26,35 +26,6 @@ constexpr uint32_t kDeepAfterIdleS = 30 * 60;  // or this long idle when the loc
 Preferences prefs;
 enum class Pending : uint8_t { None, Sleep, Off } pending = Pending::None;  // set by the menu
 
-// ---------------------------------------------------------------- usage
-
-// Measured on battery only (charging hides what the device draws).
-// Awake: the gauge's current, sampled once a minute. Asleep: the capacity used
-// over sleeps of 15 minutes or more (the gauge counts in whole mAh), kept
-// across deep sleep.
-float awakeSum = 0;
-uint32_t awakeSamples = 0;
-RTC_DATA_ATTR uint32_t sleptMah = 0, sleptSeconds = 0;
-RTC_DATA_ATTR uint16_t deepStartMah = 0;
-RTC_DATA_ATTR time_t deepStartTime = 0;  // 0 = not in a measured deep sleep
-
-void sampleAwake() {
-    static uint32_t last = 0;
-    if (millis() - last < 60000) return;
-    last = millis();
-    const hw::BatteryInfo b = hw::batteryInfo();
-    if (!b.gaugeOk || b.usb) return;
-    awakeSum += -b.milliamps;
-    awakeSamples++;
-}
-
-void addSleep(uint16_t startMah, time_t start, const hw::BatteryInfo &end) {
-    const time_t secs = time(nullptr) - start;
-    if (!end.gaugeOk || end.usb || secs < 15 * 60 || end.remainingMah > startMah) return;
-    sleptMah += startMah - end.remainingMah;
-    sleptSeconds += secs;
-}
-
 // ---------------------------------------------------------------- CPU speed
 
 // 80 MHz while nothing happens (about a third of the power of 240 MHz),
@@ -182,11 +153,6 @@ class NullPrint : public Print {
         rtc_gpio_pullup_en((gpio_num_t)PIN_KB_INT);
         esp_sleep_enable_ext1_wakeup(1ULL << PIN_KB_INT, ESP_EXT1_WAKEUP_ANY_LOW);
     }
-    const hw::BatteryInfo b = hw::batteryInfo();
-    if (keyWakes && b.gaugeOk && !b.usb) {
-        deepStartMah = b.remainingMah;
-        deepStartTime = time(nullptr);
-    }
     Serial.println("power: deep sleep");
     delay(20);  // let the log line go out (no Serial.flush(): it hangs without a reader)
     esp_deep_sleep_start();
@@ -229,13 +195,6 @@ void begin() {
     prefs.begin("power", false);
     sleepAfter = prefs.getUInt("sleep", 60);
     if (prefs.isKey("deep")) prefs.remove("deep");  // the deep sleep time is fixed now
-    // Back from a measured deep sleep: count it.
-    const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-    if (deepStartTime && (cause == ESP_SLEEP_WAKEUP_EXT0 || cause == ESP_SLEEP_WAKEUP_EXT1 ||
-                          cause == ESP_SLEEP_WAKEUP_TIMER)) {
-        addSleep(deepStartMah, deepStartTime, hw::batteryInfo());
-    }
-    deepStartTime = 0;
 }
 
 void loop() {
@@ -248,7 +207,6 @@ void loop() {
     }
     const uint32_t idle = lv_disp_get_inactive_time(nullptr);
     setFast(idle < 3000 || (int32_t)(fastUntil - millis()) > 0 || webfiles::active());
-    sampleAwake();
     if (sleepAfter == 0) {  // no lock: deep sleep after a long time idle (not on USB)
         if (idle >= kDeepAfterIdleS * 1000UL && !usbNow() && !webfiles::active()) {
             Serial.println("power: idle, deep sleep");
@@ -344,14 +302,11 @@ void sleepNow() {
     net::suspend(true);
     touchOff();
     board::setKeyboardBacklight(0);
-    const hw::BatteryInfo before = hw::batteryInfo();
-    const time_t since = time(nullptr);
     setFast(false);
 
     sleepUntilKey();
 
     setFast(true);
-    if (before.gaugeOk && !before.usb) addSleep(before.remainingMah, since, hw::batteryInfo());
     // Awake: don't let the key that woke us type anything.
     while (bootDown()) delay(10);
     delay(50);
@@ -447,15 +402,6 @@ uint32_t sleepAfterSeconds() { return sleepAfter; }
 void setSleepAfterSeconds(uint32_t s) {
     sleepAfter = s;
     prefs.putUInt("sleep", s);
-}
-
-Usage usage() {
-    Usage u;
-    u.awakeMa = awakeSamples ? awakeSum / awakeSamples : -1;
-    u.awakeMinutes = awakeSamples;  // one sample a minute
-    u.asleepMa = sleptSeconds ? sleptMah * 3600.0f / sleptSeconds : -1;
-    u.asleepMinutes = sleptSeconds / 60;
-    return u;
 }
 
 }  // namespace os::power
