@@ -24,6 +24,17 @@ one hand.
   can move, delete and add lines without leaving it.
 - Shift + Space just types a space (it used to toggle the light).
 
+## Side button
+
+The side button (BOOT) works along with the keys:
+
+| Screen | Press | Hold |
+| --- | --- | --- |
+| A book page | Next page | Sleep (0.8 s) |
+| Everywhere else, also with a menu or dialog open over the page | Sleep | Power menu (1.5 s) |
+
+While asleep, pressing it wakes the device; that press does not turn the page.
+
 ## Letter shortcuts
 
 Letters work as shortcuts only when no text box is being typed in.

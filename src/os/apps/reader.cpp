@@ -9,6 +9,7 @@
 // right/down. Previous: swipe right/down, tap the left third, Backspace,
 // arrow left/up. Tap the middle (or M): menu; a tap outside it, or Enter
 // with nothing typed, closes it. "< Library" at the top goes back to the library.
+// The BOOT (side) button also turns to the next page (main.cpp).
 #include <Preferences.h>
 #include <SD.h>
 
@@ -1018,7 +1019,8 @@ const char *help() {
     switch (view) {
         case View::Reading:
             return "Space\tNext page\nBackspace\tPrevious page\nM\tMenu: text size, go to %\n"
-                   "C\tChapters\nL\tLibrary\nN\tNotes\nS\tSettings";
+                   "C\tChapters\nL\tLibrary\nN\tNotes\nS\tSettings\n"
+                   "Side button\tNext page; hold: sleep";
         case View::Chapters:
             return "Space / Backspace\tMove\nEnter\tGo to the chapter\nSym + Backspace\tBack to the page";
         default:
@@ -1056,6 +1058,14 @@ void onDeleted(lv_event_t *) {
 }
 
 }  // namespace
+
+bool readerOnPage() {
+    return root && view == View::Reading && !ui::modalOpen() && lv_scr_act() == lv_obj_get_screen(root);
+}
+
+void readerNextPage() {
+    if (readerOnPage()) turn(1);
+}
 
 void buildReader(lv_obj_t *content) {
     root = content;

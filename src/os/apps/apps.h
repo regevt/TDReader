@@ -19,4 +19,8 @@ void buildNotes(lv_obj_t *content);
 
 void startTouchCalibration();
 
+// A book page is showing, with nothing (menu, dialog, other screen) over it.
+bool readerOnPage();
+void readerNextPage();  // does nothing unless readerOnPage()
+
 }  // namespace os::apps

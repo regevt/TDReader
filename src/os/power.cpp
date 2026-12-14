@@ -367,6 +367,9 @@ void sleepNow() {
     board::setKeyboardBacklight(0);
     setFast(false);
 
+    // Holding BOOT puts us to sleep: only a new press of it wakes us.
+    while (bootDown()) delay(10);
+    delay(50);
     sleepUntilKey();
 
     setFast(true);

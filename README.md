@@ -16,6 +16,7 @@ library of EPUB and TXT books on the SD card.
 ## Using it
 
 **Turning pages:** swipe, tap the left or right third, or use Space and Backspace.
+The side button (BOOT) goes to the next page.
 Tap the middle (or press M) for text size, chapters and go to. Tap outside the menu, or press Sym + Backspace, to close it.
 
 **Notes** are text files in `/Notes`, named after their first line. They save when you go back; hold one to rename or delete it.
@@ -25,7 +26,14 @@ Tap the middle (or press M) for text size, chapters and go to. Tap outside the m
 For SD card over Wi-Fi, open `http://tdeck.local` and sign in as `tdeck` with the
 password shown on the device.
 
-**Keys:** everything works from the keyboard too, touch can be off. See [KEYBOARD.md](KEYBOARD.md); on the device, Shift + Shift shows the keys. **BOOT:** tap to sleep, hold for the power menu.
+**Keys:** everything works from the keyboard too, touch can be off. See [KEYBOARD.md](KEYBOARD.md); on the device, Shift + Shift shows the keys.
+
+**Side button (BOOT):**
+
+| | Press | Hold |
+| --- | --- | --- |
+| On a book page | Next page | Sleep |
+| Anywhere else (library, menus, Notes, Settings) | Sleep | Power menu (Sleep / Restart / Power off) |
 
 ## Power
 

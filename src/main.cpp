@@ -1,7 +1,8 @@
 // TDReader: an e-book reader (LVGL) on the T-Deck Pro's e-paper display.
 // At boot the hardware is set up and the Reader's library appears. The
 // display uses GxEPD2 with the panel's factory waveforms (os/display_port).
-// BOOT button: tap = sleep, hold 1.5 s = power menu.
+// BOOT (side) button: on a book page, tap = next page, hold = sleep;
+// everywhere else, tap = sleep, hold 1.5 s = power menu.
 //
 // Serial commands, with ARDUINO_USB_CDC_ON_BOOT=1 (115200 baud, end with Enter):
 //   wifi <ssid>|<pw>   save Wi-Fi credentials (settings memory only) and turn Wi-Fi on
@@ -19,6 +20,7 @@
 
 #include "board.h"
 #include "hw/hw.h"
+#include "os/apps/apps.h"
 #include "os/book.h"
 #include "os/display_port.h"
 #include "os/features.h"
@@ -192,6 +194,40 @@ void setup() {
     printHelp();
 }
 
+// BOOT (side) button. On a book page: tap = next page, hold = sleep.
+// Everywhere else: tap = sleep, hold 1.5 s = power menu.
+static void handleBootButton() {
+    constexpr uint32_t kBounceMs = 30;  // contact bounce must not turn a second page
+    constexpr uint32_t kHoldSleepMs = 800;
+    constexpr uint32_t kHoldMenuMs = 1500;
+    static bool down = false;
+    static bool used = false;    // this press has done its work (or is the one that started the device)
+    static bool onPage = false;  // a book page was showing when it went down
+    static bool first = true;
+    static uint32_t changedAt = 0;
+
+    const bool pressed = digitalRead(PIN_BOOT) == LOW;
+    if (pressed != down && (first || millis() - changedAt >= kBounceMs)) {
+        down = pressed;
+        changedAt = millis();
+        if (down) {
+            used = first;
+            onPage = os::apps::readerOnPage();
+        } else if (!used) {
+            used = true;
+            if (onPage) os::apps::readerNextPage();
+            else os::power::sleepNow();  // returns once woken (BOOT is released by then)
+        }
+    }
+    first = false;
+    if (!down) return;
+    lv_disp_trig_activity(nullptr);
+    if (used || millis() - changedAt < (onPage ? kHoldSleepMs : kHoldMenuMs)) return;
+    used = true;
+    if (onPage) os::power::sleepNow();
+    else os::power::showMenu();
+}
+
 void loop() {
     static String line;
     while (Serial.available()) {
@@ -204,23 +240,7 @@ void loop() {
         }
     }
 
-    // BOOT button: tap = sleep, hold 1.5 s = power menu.
-    static uint32_t bootDownSince = 0;
-    static bool menuShown = false;
-    const bool bootDown = digitalRead(PIN_BOOT) == LOW;
-    if (bootDown) {
-        if (!bootDownSince) bootDownSince = millis();
-        if (!menuShown && millis() - bootDownSince >= 1500) {
-            os::power::showMenu();
-            menuShown = true;
-        }
-        lv_disp_trig_activity(nullptr);
-    } else if (bootDownSince) {
-        const bool tap = !menuShown;
-        bootDownSince = 0;
-        menuShown = false;
-        if (tap) os::power::sleepNow();  // returns once woken (BOOT is released by then)
-    }
+    handleBootButton();
 
     lv_timer_handler();
     os::display::service();
