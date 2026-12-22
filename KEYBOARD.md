@@ -55,6 +55,9 @@ picks, Sym + Backspace is No. The power menu (Sleep / Restart / Power off) works
 In the note editor, Sym + Backspace asks *Discard changes?* (only if the note changed);
 Sym + Enter saves and goes back.
 
+The dictionary dialog (hold a word on the page: touch only for now) pages with Space and
+Backspace; Enter or Sym + Backspace closes it.
+
 ## Text boxes in a menu
 
 A text box inside a menu (such as *Go to %* in the reading menu) is just another item until you

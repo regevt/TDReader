@@ -871,6 +871,7 @@ bool load(const String &file, Text &out) {
     if (!readMeta(file, size, out.title, &language)) out.title = baseName(file);
     // No language given (TXT files, some EPUBs): assume English.
     out.english = language.isEmpty() || language.startsWith("en");
+    out.language = language;
     out.chapters.clear();
     File t = openIfExists(cachePath(file, "toc"));
     while (t && t.available()) {

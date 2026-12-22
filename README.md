@@ -4,6 +4,7 @@ E-book reader firmware for the LilyGO **T-Deck Pro** (4G variant). It starts str
 library of EPUB and TXT books on the SD card.
 
 - Three text sizes, chapter list, go to any %, your place saved on every page
+- Dutch <> English dictionary: hold a word
 - Notes
 - SD card over Wi-Fi: add books from a browser
 - Light sleep and deep sleep
@@ -18,6 +19,11 @@ library of EPUB and TXT books on the SD card.
 **Turning pages:** swipe, tap the left or right third, or use Space and Backspace.
 The side button (BOOT) goes to the next page.
 Tap the middle (or press M) for text size, chapters and go to. Tap outside the menu, or press Sym + Backspace, to close it.
+
+**Dictionary:** hold a word on the page to look it up, Dutch to English or English to Dutch (the
+book's language goes first). Both halves of a word broken over two lines are looked up as one, and
+forms like *liep*, *huizen* or *walked* find *lopen*, *huis* and *walk*. Long entries page: tap the
+box, swipe on it, or press Space and Backspace. Tap outside it, or press Sym + Backspace, to close it.
 
 **Notes** are text files in `/Notes`, named after their first line. They save when you go back; hold one to rename or delete it.
 
@@ -48,6 +54,22 @@ It doesn't nap while the keyboard light is on.
 Wi-Fi runs only while Settings is open or SD card over Wi-Fi is on. 
 The touch chip is off while touch is switched off and while asleep. 
 LoRa, GPS and the 4G modem are always off.
+
+## Dictionary
+
+The dictionary isn't part of the firmware: you make it once on a computer and put it on the SD card.
+
+```bash
+python3 tools/make_dict.py
+```
+
+The script downloads the Dutch-English and English-Dutch files from
+[WikDict](https://www.wikdict.com) (about 25 MB, once) and writes a `Dict` folder (about 12 MB).
+Copy that folder to the root of the SD card. It needs only Python 3.
+
+The data comes from [Wiktionary](https://www.wiktionary.org), via WikDict, under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The files the script makes are
+yours to use; if you share them, credit Wiktionary and WikDict and keep that licence.
 
 ## Books
 

@@ -59,6 +59,7 @@ struct Text {
     uint32_t len = 0;
     String title;
     bool english = true;  // hyphenate (English patterns only)
+    String language;      // as the book gives it ("nl", "en-GB"), "" if it doesn't
     std::vector<Chapter> chapters;
     ~Text();
 };

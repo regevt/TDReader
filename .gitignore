@@ -4,3 +4,7 @@
 .vscode/launch.json
 .vscode/ipch
 .DS_Store
+
+# tools/make_dict.py: its download and output
+/wikdict/
+/Dict/

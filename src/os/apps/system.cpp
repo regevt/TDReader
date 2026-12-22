@@ -1,8 +1,9 @@
-// System: battery, memory and uptime.
+// System: battery, memory and uptime; where the dictionary comes from.
 #include <esp_system.h>
 
 #include "apps.h"
 #include "hw/hw.h"
+#include "os/dict.h"
 #include "os/display_port.h"
 
 namespace os::apps {
@@ -59,6 +60,10 @@ void buildSystem(lv_obj_t *content) {
     heap = ui::infoRow(content, "Free RAM", "");
     psram = ui::infoRow(content, "Free PSRAM", "");
     ui::infoRow(content, "Built", __DATE__);
+    ui::section(content, "Dictionary");
+    ui::note(content, dict::available() ? "Dutch <> English, from Wiktionary via WikDict, under CC BY-SA 4.0."
+                                        : "None on the SD card (see tools/make_dict.py). Data from Wiktionary via "
+                                          "WikDict, under CC BY-SA 4.0.");
     refresh(nullptr);
     timer = lv_timer_create(refresh, 5000, nullptr);
     lv_obj_add_event_cb(content, onDeleted, LV_EVENT_DELETE, nullptr);

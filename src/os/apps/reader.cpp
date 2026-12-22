@@ -9,16 +9,19 @@
 // right/down. Previous: swipe right/down, tap the left third, Backspace,
 // arrow left/up. Tap the middle (or M): menu; a tap outside it, or Enter
 // with nothing typed, closes it. "< Library" at the top goes back to the library.
-// The BOOT (side) button also turns to the next page (main.cpp).
+// The BOOT (side) button also turns to the next page (main.cpp). Holding a
+// word looks it up in the dictionary (os/dict.h), in a dialog like the menu.
 #include <Preferences.h>
 #include <SD.h>
 
 #include <algorithm>
+#include <climits>
 #include <memory>
 
 #include "apps.h"
 #include "hw/hw.h"
 #include "os/book.h"
+#include "os/dict.h"
 #include "os/display_port.h"
 #include "os/hyphen.h"
 #include "os/input_port.h"
@@ -90,6 +93,8 @@ lv_obj_t *pageObj = nullptr;
 lv_obj_t *footer = nullptr, *progressLabel = nullptr, *chapterLabel = nullptr;  // reading: the bottom line
 lv_obj_t *status = nullptr;  // preparing: progress text
 lv_obj_t *menu = nullptr, *gotoField = nullptr;
+lv_obj_t *dictView = nullptr, *dictBody = nullptr, *dictMore = nullptr;  // the dictionary dialog
+uint32_t hlStart = 0, hlEnd = 0;  // the word looked up, underlined while the dialog is open
 uint32_t lastStatusMs = 0;
 constexpr lv_coord_t kHeaderH = 30;  // library and reading: battery, Notes, Settings
 constexpr lv_coord_t kFooterH = 16;  // reading: progress, on the screen's bottom edge
@@ -339,7 +344,10 @@ void stopBatteryTimer() {
 
 lv_obj_t *keysHint = nullptr;  // the library's bottom line
 
+void closeDict();
+
 void resetPage() {
+    closeDict();
     stopBatteryTimer();
     pageObj = status = progressLabel = chapterLabel = nullptr;
     if (keysHint) lv_obj_del(keysHint);
@@ -505,8 +513,41 @@ String chapterAt(uint32_t offset) {
     return title;
 }
 
-// Draws `shown` (the page's lines) word by word: a justified line gets its
-// spare width spread over the gaps between its words.
+// The words of line `l` where drawLines() puts them: fn(start, end, x) for
+// each, x from the left edge of the text. A justified line gets its spare
+// width spread over the gaps between its words.
+template <class Fn>
+void forEachWord(const Line &l, Fn fn) {
+    const char *t = text->data;
+    int x = l.indent ? L.indent : 0;
+    if (l.heading) x = std::max(0, (L.fullWidth - textWidth(t, l.start, l.end, true)) / 2);
+    int gaps = 0, spare = 0;
+    if (l.justify) {  // the width of the words, and what is left for the gaps
+        int words = 0, used = l.hyphen ? L.w['-'] : 0;
+        for (uint32_t i = l.start; i < l.end;) {
+            uint32_t j = i;
+            while (j < l.end && t[j] != ' ') j++;
+            used += textWidth(t, i, j, false);
+            words++;
+            i = j + 1;
+        }
+        gaps = words - 1;
+        spare = std::max(0, L.fullWidth - x - used);
+    }
+    int k = 0;
+    for (uint32_t i = l.start; i < l.end; k++) {
+        uint32_t j = i;
+        while (j < l.end && t[j] != ' ') j++;
+        fn(i, j, x);
+        x += textWidth(t, i, j, l.heading);
+        if (!l.justify) x += l.heading ? L.hspaceW : L.spaceW;
+        else if (gaps > 0) x += spare / gaps + (k < spare % gaps ? 1 : 0);
+        i = j + 1;
+    }
+}
+
+// Draws `shown` (the page's lines) word by word, and the line under the
+// word looked up (hlStart..hlEnd), both halves when it is broken.
 void drawLines(lv_event_t *e) {
     if (!text) return;
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
@@ -517,46 +558,27 @@ void drawLines(lv_event_t *e) {
     lv_draw_label_dsc_init(&d);
     d.color = lv_color_black();
     d.flag = LV_TEXT_FLAG_EXPAND;  // never wrap
+    lv_draw_rect_dsc_t under;
+    lv_draw_rect_dsc_init(&under);
+    under.bg_color = lv_color_black();
     String word;
-    auto draw = [&](int x, int y, const String &s) {
-        const lv_area_t a = {(lv_coord_t)(box.x1 + x), (lv_coord_t)(box.y1 + y), (lv_coord_t)(box.x2 + 200),
-                             (lv_coord_t)(box.y1 + y + lv_font_get_line_height(d.font))};
-        lv_draw_label(ctx, &d, &a, s.c_str(), nullptr);
-    };
     for (const Line &l : shown) {
         d.font = l.heading ? L.hfont : L.font;
-        int x = l.indent ? L.indent : 0;
-        if (!l.justify) {
-            word = "";
-            for (uint32_t i = l.start; i < l.end; i++) word += t[i];
-            if (l.hyphen) word += '-';
-            if (l.heading) x = (L.fullWidth - textWidth(t, l.start, l.end, true)) / 2;
-            draw(std::max(x, 0), l.y, word);
-            continue;
-        }
-        // Justified: the width of the words, and what is left for the gaps.
-        int words = 0, used = l.hyphen ? L.w['-'] : 0;
-        for (uint32_t i = l.start; i < l.end;) {
-            uint32_t j = i;
-            while (j < l.end && t[j] != ' ') j++;
-            used += textWidth(t, i, j, false);
-            words++;
-            i = j + 1;
-        }
-        const int gaps = words - 1;
-        const int spare = std::max(0, L.fullWidth - x - used);
-        int k = 0;
-        for (uint32_t i = l.start; i < l.end; k++) {
-            uint32_t j = i;
-            while (j < l.end && t[j] != ' ') j++;
+        const int h = lv_font_get_line_height(d.font);
+        forEachWord(l, [&](uint32_t i, uint32_t j, int x) {
             word = "";
             for (uint32_t c = i; c < j; c++) word += t[c];
             if (j >= l.end && l.hyphen) word += '-';
-            draw(x, l.y, word);
-            x += textWidth(t, i, j, false);
-            if (gaps > 0) x += spare / gaps + (k < spare % gaps ? 1 : 0);
-            i = j + 1;
-        }
+            const lv_area_t a = {(lv_coord_t)(box.x1 + x), (lv_coord_t)(box.y1 + l.y), (lv_coord_t)(box.x2 + 200),
+                                 (lv_coord_t)(box.y1 + l.y + h)};
+            lv_draw_label(ctx, &d, &a, word.c_str(), nullptr);
+            const uint32_t from = std::max(i, hlStart), to = std::min(j, hlEnd);
+            if (from >= to) return;
+            const int y = box.y1 + l.y + h - d.font->base_line + 2;
+            const lv_area_t u = {(lv_coord_t)(box.x1 + x + textWidth(t, i, from, l.heading)), (lv_coord_t)y,
+                                 (lv_coord_t)(box.x1 + x + textWidth(t, i, to, l.heading) - 1), (lv_coord_t)(y + 1)};
+            lv_draw_rect(ctx, &under, &u);
+        });
     }
 }
 
@@ -609,6 +631,249 @@ void onPageTap(lv_event_t *) {
     if (pt.x < LV_HOR_RES / 3) turn(-1);
     else if (pt.x > LV_HOR_RES * 2 / 3) turn(1);
     else showMenu();
+}
+
+// ---------------------------------------------------------------- dictionary
+
+constexpr int kDictMargin = 6;  // from the screen's edge
+
+String slice(uint32_t from, uint32_t to) {
+    String s;
+    s.reserve(to - from);
+    for (uint32_t i = from; i < to; i++) s += text->data[i];
+    return s;
+}
+
+bool wordChar(uint32_t cp) {
+    return (cp < 0x80 && isalnum(cp)) || (cp >= 0xC0 && cp < 0x2000 && cp != 0xD7 && cp != 0xF7);
+}
+
+// Narrows [a, b) to the word without the punctuation around it.
+void trimWord(uint32_t &a, uint32_t &b) {
+    const char *t = text->data;
+    uint32_t first = b, last = a;
+    for (uint32_t i = a; i < b;) {
+        const uint32_t at = i;
+        if (wordChar(decode(t, b, i))) {
+            if (first == b) first = at;
+            last = i;
+        }
+    }
+    if (first < last) {
+        a = first;
+        b = last;
+    }
+}
+
+// The word at (x, y), relative to the top left of the text: [start, end)
+// in the text, the whole word even when it is broken over two lines or
+// pages (the break is only on screen: the text has the word whole); `at`
+// is the letter under the finger. `lineY`: that line, on the page.
+bool wordAt(int px, int py, uint32_t &start, uint32_t &end, uint32_t &at, int &lineY) {
+    const char *t = text->data;
+    const Line *line = nullptr;
+    int best = INT_MAX;
+    for (const Line &l : shown) {
+        const int h = l.heading ? L.headH : L.lineH;
+        const int d = py < l.y ? l.y - py : py >= l.y + h ? py - (l.y + h) + 1 : 0;
+        if (d < best) {
+            best = d;
+            line = &l;
+        }
+    }
+    if (!line || best > L.lineH / 2) return false;
+    best = INT_MAX;
+    int wordX = 0;
+    forEachWord(*line, [&](uint32_t i, uint32_t j, int x) {
+        if (j == i) return;
+        const int w = textWidth(t, i, j, line->heading);
+        const int d = px < x ? x - px : px >= x + w ? px - (x + w) + 1 : 0;
+        if (d < best) {
+            best = d;
+            start = i;
+            end = j;
+            wordX = x;
+        }
+    });
+    if (best > 16) return false;  // a finger's width off: nothing there
+    at = start;
+    for (uint32_t i = start, x = wordX; i < end;) {  // the letter under the finger
+        const uint32_t c = i;
+        x += charW(decode(t, end, i), line->heading);
+        at = c;
+        if ((int)x > px) break;
+    }
+    const auto gap = [](char c) { return c == ' ' || c == '\n' || c == '\x01'; };
+    while (start > 0 && !gap(t[start - 1])) start--;
+    while (end < text->len && !gap(t[end])) end++;
+    lineY = line->y;
+    return true;
+}
+
+void closeDict() {
+    if (!dictView) return;
+    ui::closeModal(dictView);
+    dictView = dictBody = dictMore = nullptr;
+    hlStart = hlEnd = 0;
+    if (pageObj) lv_obj_invalidate(pageObj);
+    display::requestClean();
+}
+
+void updateMore() {
+    if (dictMore) lv_label_set_text(dictMore, lv_obj_get_scroll_bottom(dictBody) > 0 ? "more  " LV_SYMBOL_DOWN : "");
+}
+
+// Long entries turn in pages, like everything else. False at the end.
+bool turnDict(int by) {
+    if (!dictBody) return false;
+    const lv_coord_t step = lv_obj_get_content_height(dictBody) - lv_font_get_line_height(&book_serif_16);
+    const lv_coord_t dy = by > 0 ? -LV_MIN(step, lv_obj_get_scroll_bottom(dictBody))
+                                 : LV_MIN(step, lv_obj_get_scroll_top(dictBody));
+    if (dy == 0) return false;
+    lv_obj_scroll_by(dictBody, 0, dy, LV_ANIM_OFF);
+    updateMore();
+    display::requestClean();
+    return true;
+}
+
+bool onDictKey(char c) {
+    if (c == ' ' || c == hw::kKeyDown || c == hw::kKeyRight) turnDict(1);
+    else if (c == hw::kKeyBackspace || c == hw::kKeyUp || c == hw::kKeyLeft) turnDict(-1);
+    else if (c == hw::kKeyEnter) closeDict();
+    return true;  // nothing reaches the page under it
+}
+
+void onDictBackdrop(lv_event_t *e) {
+    if (lv_event_get_target(e) == dictView) closeDict();  // a tap outside the box
+}
+void onDictBox(lv_event_t *) {  // a tap in it: the next page, or at the end close
+    if (!turnDict(1)) closeDict();
+}
+void onDictGesture(lv_event_t *) {
+    lv_indev_t *indev = lv_indev_get_act();
+    const lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+    lv_indev_wait_release(indev);
+    turnDict(dir == LV_DIR_LEFT || dir == LV_DIR_TOP ? 1 : -1);
+}
+
+lv_obj_t *dictLabel(lv_obj_t *parent, const lv_font_t *font, const char *s) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_label_set_text(l, s);
+    return l;
+}
+
+// The dialog: the word and what the dictionary has for it, in a box like
+// the menu's, away from the word (`wordY`, on the screen) so it stays in view.
+void showDict(const String &word, const dict::Result &r, bool haveDict, lv_coord_t wordY, lv_coord_t wordH) {
+    dictView = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(dictView);
+    lv_obj_set_size(dictView, LV_HOR_RES, LV_VER_RES);
+    lv_obj_add_flag(dictView, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(dictView, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(dictView, onDictBackdrop, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(dictView, onDictGesture, LV_EVENT_GESTURE, nullptr);
+    ui::pushModal(dictView, closeDict, onDictKey);
+
+    lv_obj_t *box = lv_obj_create(dictView);
+    lv_obj_set_size(box, LV_HOR_RES - 2 * kDictMargin, LV_SIZE_CONTENT);
+    lv_obj_set_style_border_width(box, 3, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_set_style_pad_all(box, 8, 0);
+    lv_obj_set_style_pad_gap(box, 4, 0);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(box, onDictBox, LV_EVENT_CLICKED, nullptr);
+    const bool above = wordY + wordH / 2 > LV_VER_RES / 2;  // the word in the lower half: the box above it
+    lv_obj_align(box, above ? LV_ALIGN_TOP_MID : LV_ALIGN_BOTTOM_MID, 0, above ? kDictMargin : -kDictMargin);
+
+    lv_obj_t *row = lv_obj_create(box);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *title = lv_label_create(row);
+    lv_obj_set_style_text_font(title, &book_serif_bold_18, 0);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(title, LV_PCT(75));
+    lv_label_set_text(title, word.c_str());
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, 0, 0);
+    if (r.found) {
+        lv_obj_t *dir = lv_label_create(row);
+        lv_obj_set_style_text_font(dir, &lv_font_montserrat_14, 0);
+        String d = r.from + " > " + r.to;
+        d.toUpperCase();
+        lv_label_set_text(dir, d.c_str());
+        lv_obj_align(dir, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+
+    dictBody = lv_obj_create(box);
+    lv_obj_remove_style_all(dictBody);
+    lv_obj_set_size(dictBody, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(dictBody, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_gap(dictBody, 3, 0);
+    lv_obj_clear_flag(dictBody, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);  // pages (turnDict)
+    lv_obj_set_scrollbar_mode(dictBody, LV_SCROLLBAR_MODE_OFF);
+    // As tall as there is room for beside the word (the rest pages).
+    const lv_coord_t room = above ? wordY - 2 * kDictMargin : LV_VER_RES - (wordY + wordH) - 2 * kDictMargin;
+    lv_obj_set_style_max_height(dictBody, LV_MAX(90, room - 60), 0);
+    if (!haveDict) {
+        dictLabel(dictBody, &book_serif_16,
+                  "No dictionary on the SD card. Make one with tools/make_dict.py and copy its Dict folder to the card.");
+    } else if (!r.found) {
+        dictLabel(dictBody, &book_serif_16, "Not in the dictionary.");
+    }
+    for (const dict::Entry &e : r.entries) {
+        if (e.head.length()) dictLabel(dictBody, &book_serif_bold_16, e.head.c_str());
+        for (const String &s : e.senses) {
+            lv_obj_t *l = dictLabel(dictBody, &book_serif_16, ("\xE2\x80\xA2 " + s).c_str());  // a bullet
+            lv_obj_set_style_pad_left(l, 4, 0);
+        }
+    }
+    dictMore = lv_label_create(box);
+    lv_obj_set_width(dictMore, LV_PCT(100));
+    lv_obj_set_style_text_font(dictMore, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_align(dictMore, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_update_layout(dictView);
+    updateMore();
+    if (!lv_label_get_text(dictMore)[0]) lv_obj_add_flag(dictMore, LV_OBJ_FLAG_HIDDEN);  // all of it fits
+    display::requestClean();
+}
+
+lv_point_t pressAt;  // where the finger went down on the page
+
+void onPagePressed(lv_event_t *) {
+    lv_indev_t *indev = lv_indev_get_act();
+    if (indev && lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) lv_indev_get_point(indev, &pressAt);
+}
+
+// Holding a word: look it up.
+void onPageHold(lv_event_t *) {
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER || menu || dictView || !text) return;
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+    if (LV_ABS(pt.x - pressAt.x) > 12 || LV_ABS(pt.y - pressAt.y) > 12) return;  // a slow swipe, not a hold
+    lv_area_t box;
+    lv_obj_get_content_coords(pageObj, &box);
+    uint32_t start, end, at;
+    int lineY;
+    if (!wordAt(pt.x - box.x1, pt.y - box.y1, start, end, at, lineY)) return;
+    lv_indev_wait_release(indev);  // letting go is not also a tap or a swipe
+    power::keepFast();
+    // The piece of a hyphenated word that was pressed (zee-egel), tried if the whole isn't there.
+    uint32_t partStart = at, partEnd = at;
+    while (partStart > start && text->data[partStart - 1] != '-') partStart--;
+    while (partEnd < end && text->data[partEnd] != '-') partEnd++;
+    const String word = slice(start, end), part = partEnd - partStart < end - start ? slice(partStart, partEnd) : "";
+    const bool haveDict = dict::available();
+    const dict::Result r = haveDict ? dict::lookup(word, part, text->language) : dict::Result();
+    hlStart = start;
+    hlEnd = end;
+    trimWord(hlStart, hlEnd);
+    lv_obj_invalidate(pageObj);
+    showDict(slice(hlStart, hlEnd), r, haveDict, box.y1 + lineY, L.lineH);
 }
 
 // "87%", or "87" and a lightning bolt on USB power. Only changed text redraws.
@@ -693,7 +958,9 @@ void showReading() {
     lv_obj_set_size(pageObj, LV_PCT(100), bodyHeight());
     lv_obj_add_flag(pageObj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(pageObj, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(pageObj, onPageTap, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(pageObj, onPageTap, LV_EVENT_SHORT_CLICKED, nullptr);  // not after a hold
+    lv_obj_add_event_cb(pageObj, onPagePressed, LV_EVENT_PRESSED, nullptr);
+    lv_obj_add_event_cb(pageObj, onPageHold, LV_EVENT_LONG_PRESSED, nullptr);
 
     lv_obj_add_event_cb(pageObj, drawLines, LV_EVENT_DRAW_MAIN, nullptr);
 
@@ -1020,7 +1287,8 @@ const char *help() {
         case View::Reading:
             return "Space\tNext page\nBackspace\tPrevious page\nM\tMenu: text size, go to %\n"
                    "C\tChapters\nL\tLibrary\nN\tNotes\nS\tSettings\n"
-                   "Side button\tNext page; hold: sleep";
+                   "Side button\tNext page; hold: sleep\n"
+                   "Hold a word\tDictionary (touch)";
         case View::Chapters:
             return "Space / Backspace\tMove\nEnter\tGo to the chapter\nSym + Backspace\tBack to the page";
         default:
@@ -1054,6 +1322,8 @@ void onDeleted(lv_event_t *) {
     closeBook();
     if (menu) lv_obj_del(menu);
     menu = nullptr;
+    if (dictView) lv_obj_del(dictView);
+    dictView = dictBody = dictMore = nullptr;
     root = nullptr;
 }
 

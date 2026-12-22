@@ -9,7 +9,9 @@
 //   feature [key on|off]  list the switches, or set one (keys in os/features.cpp)
 //   webfiles on|off    SD card over Wi-Fi (prints the address and password)
 //   book <file>        convert a book in /Books and print the result
+//   dict <word>        look a word up in the dictionary (Dutch first)
 //   sdput <bytes> <path>  write a file to the SD card; the raw bytes follow
+//                      (a + after every 4 KB written: wait for it before sending more)
 //   power              charger registers, fuel gauge, CPU speed, average use
 //   sleep              lock now
 //   touchcal <dx> <dy> touch offset in pixels
@@ -22,6 +24,7 @@
 #include "hw/hw.h"
 #include "os/apps/apps.h"
 #include "os/book.h"
+#include "os/dict.h"
 #include "os/display_port.h"
 #include "os/features.h"
 #include "os/input_port.h"
@@ -32,7 +35,7 @@
 #include "os/webfiles.h"
 
 static void printHelp() {
-    Serial.println("commands: wifi SSID|PASS | feature [KEY on|off] | webfiles on|off | book FILE | sdput BYTES PATH | "
+    Serial.println("commands: wifi SSID|PASS | feature [KEY on|off] | webfiles on|off | book FILE | dict WORD | sdput BYTES PATH | "
                    "power | sleep | touchcal DX DY | clear");
 }
 
@@ -103,6 +106,7 @@ static void handleCommand(String line) {
             const int n = Serial.read(buf, std::min(sizeof buf, size - got));
             if (n > 0) {
                 f.write(buf, n);
+                if ((got + n) / 4096 != got / 4096) Serial.print('+');  // flow control: room for 4 KB more
                 got += n;
                 last = millis();
             }
@@ -128,6 +132,17 @@ static void handleCommand(String line) {
         Serial.println("---");
         Serial.write((const uint8_t *)t.data, std::min<uint32_t>(t.len, 1500));
         Serial.println("\n---");
+        return;
+    }
+    if (cmd == "dict") {  // dict <word>: the dictionary (Reader test)
+        const uint32_t t0 = millis();
+        const os::dict::Result r = os::dict::lookup(arg, "", "nl");
+        Serial.printf("dict: %s in %lu ms\n", r.found ? (r.from + " > " + r.to).c_str() : "not found",
+                      (unsigned long)(millis() - t0));
+        for (const os::dict::Entry &e : r.entries) {
+            Serial.printf("  %s\n", e.head.c_str());
+            for (const String &s : e.senses) Serial.printf("    %s\n", s.c_str());
+        }
         return;
     }
     if (cmd == "power") {  // charger registers and gauge readings
@@ -166,6 +181,7 @@ static void handleCommand(String line) {
 
 void setup() {
 #if ARDUINO_USB_CDC_ON_BOOT
+    Serial.setRxBufferSize(16384);  // sdput: room for what arrives while the SD card is busy writing
     Serial.begin(115200);
     // Never wait for the computer to read the console: with no program on the
     // port, output is dropped instead of blocking (Serial.flush() would wait
