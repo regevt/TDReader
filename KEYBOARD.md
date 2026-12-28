@@ -56,7 +56,7 @@ In the note editor, Sym + Backspace asks *Discard changes?* (only if the note ch
 Sym + Enter saves and goes back.
 
 The dictionary dialog (hold a word on the page: touch only for now) pages with Space and
-Backspace; Enter or Sym + Backspace closes it.
+Backspace; **S** saves the word to the *Words* note; Enter or Sym + Backspace closes it.
 
 ## Text boxes in a menu
 

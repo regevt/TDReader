@@ -891,10 +891,20 @@ uint32_t savedPosition(const String &file) {
     return p;
 }
 
-void savePosition(const String &file, uint32_t offset) {
+// The end of the page you are on; its start for a file saved without it.
+static uint32_t savedReadTo(const String &file) {
+    File f = openIfExists(cachePath(file, "pos"));
+    if (!f) return 0;
+    const uint32_t start = f.readStringUntil('\n').toInt();
+    const uint32_t end = f.readStringUntil('\n').toInt();
+    f.close();
+    return std::max(start, end);
+}
+
+void savePosition(const String &file, uint32_t offset, uint32_t readTo) {
     File f = SD.open(cachePath(file, "pos"), FILE_WRITE);
     if (!f) return;
-    f.printf("%u\n", (unsigned)offset);
+    f.printf("%u\n%u\n", (unsigned)offset, (unsigned)readTo);
     f.close();
 }
 
@@ -942,7 +952,7 @@ std::vector<Entry> library() {
             File t = openIfExists(cachePath(name, "txt"));
             const uint32_t len = t ? t.size() : 0;
             if (t) t.close();
-            if (len) e.percent = std::min<uint32_t>(100, (uint64_t)savedPosition(name) * 100 / len);
+            if (len) e.percent = std::min<uint32_t>(100, (uint64_t)savedReadTo(name) * 100 / len);
         }
         out.push_back(e);
     }

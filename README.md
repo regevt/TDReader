@@ -18,12 +18,18 @@ library of EPUB and TXT books on the SD card.
 
 **Turning pages:** swipe, tap the left or right third, or use Space and Backspace.
 The side button (BOOT) goes to the next page.
-Tap the middle (or press M) for text size, chapters and go to. Tap outside the menu, or press Sym + Backspace, to close it.
+Press M for text size, chapters and go to. Tap outside the menu, or press Sym + Backspace, to close it.
 
 **Dictionary:** hold a word on the page to look it up, Dutch to English or English to Dutch (the
 book's language goes first). Both halves of a word broken over two lines are looked up as one, and
 forms like *liep*, *huizen* or *walked* find *lopen*, *huis* and *walk*. Long entries page: tap the
 box, swipe on it, or press Space and Backspace. Tap outside it, or press Sym + Backspace, to close it.
+Explanations are in English; words without one show just the translation.
+
+**Save** in the dictionary box (or S) adds the word and its first translation to the note *Words* and
+closes the box. The note has one word per line with a tab between the two: to get them into Anki,
+copy `/Notes/Words.txt` from the SD card (or over Wi-Fi) and import it as tab separated. A note holds
+16 KB, many hundreds of words; after that a second one, *Words 2*, is started.
 
 **Notes** are text files in `/Notes`, named after their first line. They save when you go back; hold one to rename or delete it.
 

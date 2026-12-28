@@ -5,7 +5,8 @@
 //   <file>.toc   chapters: "<offset>\t<title>" per line
 //   <file>.meta  "5\t<source size>\t<title>\t<author>\t<language>" (redone if the size changes)
 //   recent       books opened, most recent first
-//   <file>.pos   where you are (byte offset in the .txt)
+//   <file>.pos   where you are (byte offset in the .txt), and on a second line
+//                the end of that page (read so far)
 //   <file>.p<n>  page starts for text size n (the Reader's cache)
 // The Reader then only deals with that text, whatever the source was.
 #pragma once
@@ -66,7 +67,8 @@ struct Text {
 bool load(const String &file, Text &out);
 
 uint32_t savedPosition(const String &file);
-void savePosition(const String &file, uint32_t offset);
+// `offset`: the page's start; `readTo`: its end, for the % in the library.
+void savePosition(const String &file, uint32_t offset, uint32_t readTo);
 String cachePath(const String &file, const char *ext);
 // Deletes the book and everything cached for it.
 void remove(const String &file);

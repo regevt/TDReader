@@ -7,7 +7,7 @@
 //
 // Next page: swipe left/up, tap the right third, Space, Enter, arrow
 // right/down. Previous: swipe right/down, tap the left third, Backspace,
-// arrow left/up. Tap the middle (or M): menu; a tap outside it, or Enter
+// arrow left/up. M: menu (no touch for it); a tap outside it, or Enter
 // with nothing typed, closes it. "< Library" at the top goes back to the library.
 // The BOOT (side) button also turns to the next page (main.cpp). Holding a
 // word looks it up in the dictionary (os/dict.h), in a dialog like the menu.
@@ -94,6 +94,8 @@ lv_obj_t *footer = nullptr, *progressLabel = nullptr, *chapterLabel = nullptr;  
 lv_obj_t *status = nullptr;  // preparing: progress text
 lv_obj_t *menu = nullptr, *gotoField = nullptr;
 lv_obj_t *dictView = nullptr, *dictBody = nullptr, *dictMore = nullptr;  // the dictionary dialog
+lv_obj_t *dictSave = nullptr;  // its Save button's label
+String cardFront, cardBack;    // what that saves
 uint32_t hlStart = 0, hlEnd = 0;  // the word looked up, underlined while the dialog is open
 uint32_t lastStatusMs = 0;
 constexpr lv_coord_t kHeaderH = 30;  // library and reading: battery, Notes, Settings
@@ -360,10 +362,15 @@ void resetPage() {
     display::requestClean();
 }
 
+// Where the page on screen ends: the last one at the end of the text (100%).
+uint32_t pageEnd() { return page + 1 < (int)pages.size() ? pages[page + 1] : text->len; }
+
+void savePlace() { book::savePosition(file, pages[page], pageEnd()); }
+
 void closeBook() {
     stopTimer();
     closeMenu();
-    if (text && !pages.empty()) book::savePosition(file, pages[page]);
+    if (text && !pages.empty() && !paginating) savePlace();  // still laying out: the saved place stands
     converter.reset();
     text.reset();
     pages.clear();
@@ -586,7 +593,7 @@ void drawLines(lv_event_t *e) {
 // chapter. Also tells the lock screen.
 
 void updateProgress() {
-    const int pct = text->len ? (int)((uint64_t)pages[page] * 100 / text->len) : 0;
+    const int pct = text->len ? (int)((uint64_t)pageEnd() * 100 / text->len) : 0;
     power::setReading(text->title, pct);
     if (!progressLabel) return;
     uint32_t next = UINT32_MAX;  // where the next chapter starts
@@ -617,7 +624,7 @@ void turn(int by) {
     if (to == page) return;
     page = to;
     drawPage();
-    book::savePosition(file, pages[page]);
+    savePlace();
     display::requestClean();  // every page: a whole new screen of text, no ghosting
 }
 
@@ -629,13 +636,13 @@ void onPageTap(lv_event_t *) {
     lv_point_t pt;
     lv_indev_get_point(indev, &pt);
     if (pt.x < LV_HOR_RES / 3) turn(-1);
-    else if (pt.x > LV_HOR_RES * 2 / 3) turn(1);
-    else showMenu();
+    else if (pt.x > LV_HOR_RES * 2 / 3) turn(1);  // the middle does nothing: the menu is on M
 }
 
 // ---------------------------------------------------------------- dictionary
 
 constexpr int kDictMargin = 6;  // from the screen's edge
+constexpr int kDictSaveH = 28;  // its Save button
 
 String slice(uint32_t from, uint32_t to) {
     String s;
@@ -713,7 +720,7 @@ bool wordAt(int px, int py, uint32_t &start, uint32_t &end, uint32_t &at, int &l
 void closeDict() {
     if (!dictView) return;
     ui::closeModal(dictView);
-    dictView = dictBody = dictMore = nullptr;
+    dictView = dictBody = dictMore = dictSave = nullptr;
     hlStart = hlEnd = 0;
     if (pageObj) lv_obj_invalidate(pageObj);
     display::requestClean();
@@ -736,10 +743,33 @@ bool turnDict(int by) {
     return true;
 }
 
+// Save: the word and its first translation as a line in the Words note.
+// Closes the dialog, unless the card can't be written.
+void saveCard() {
+    if (!dictSave) return;
+    if (saveWord(cardFront, cardBack) == SaveWord::Failed) lv_label_set_text(dictSave, "Not saved: SD card?");
+    else closeDict();
+}
+void onDictSave(lv_event_t *) { saveCard(); }
+
+// The first translation alone: "walk" of "walk, run — to move on the feet".
+String firstTranslation(const dict::Result &r) {
+    for (const dict::Entry &e : r.entries) {
+        if (e.senses.empty()) continue;
+        String t = e.senses[0];
+        const int dash = t.indexOf(" \xE2\x80\x94 ");  // an em dash, then the explanation
+        if (dash >= 0) t = t.substring(0, dash);
+        const int comma = t.indexOf(", ");
+        return comma > 0 ? t.substring(0, comma) : t;
+    }
+    return "";
+}
+
 bool onDictKey(char c) {
     if (c == ' ' || c == hw::kKeyDown || c == hw::kKeyRight) turnDict(1);
     else if (c == hw::kKeyBackspace || c == hw::kKeyUp || c == hw::kKeyLeft) turnDict(-1);
     else if (c == hw::kKeyEnter) closeDict();
+    else if (c == 's' || c == 'S') saveCard();
     return true;  // nothing reaches the page under it
 }
 
@@ -817,7 +847,7 @@ void showDict(const String &word, const dict::Result &r, bool haveDict, lv_coord
     lv_obj_set_scrollbar_mode(dictBody, LV_SCROLLBAR_MODE_OFF);
     // As tall as there is room for beside the word (the rest pages).
     const lv_coord_t room = above ? wordY - 2 * kDictMargin : LV_VER_RES - (wordY + wordH) - 2 * kDictMargin;
-    lv_obj_set_style_max_height(dictBody, LV_MAX(90, room - 60), 0);
+    lv_obj_set_style_max_height(dictBody, LV_MAX(90, room - 60 - kDictSaveH), 0);
     if (!haveDict) {
         dictLabel(dictBody, &book_serif_16,
                   "No dictionary on the SD card. Make one with tools/make_dict.py and copy its Dict folder to the card.");
@@ -831,13 +861,32 @@ void showDict(const String &word, const dict::Result &r, bool haveDict, lv_coord
             lv_obj_set_style_pad_left(l, 4, 0);
         }
     }
-    dictMore = lv_label_create(box);
-    lv_obj_set_width(dictMore, LV_PCT(100));
-    lv_obj_set_style_text_font(dictMore, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_align(dictMore, LV_TEXT_ALIGN_RIGHT, 0);
+    if (r.found) {  // the bottom line: Save, and "more" when it doesn't all fit
+        cardFront = word;
+        cardBack = firstTranslation(r);
+        lv_obj_t *bottom = lv_obj_create(box);
+        lv_obj_remove_style_all(bottom);
+        lv_obj_set_size(bottom, LV_PCT(100), kDictSaveH);
+        lv_obj_clear_flag(bottom, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *save = lv_btn_create(bottom);
+        lv_obj_set_size(save, LV_SIZE_CONTENT, kDictSaveH);
+        lv_obj_set_style_pad_hor(save, 10, 0);
+        lv_obj_set_style_pad_ver(save, 0, 0);
+        lv_obj_set_style_radius(save, 6, 0);
+        lv_obj_set_ext_click_area(save, 6);
+        lv_obj_add_event_cb(save, onDictSave, LV_EVENT_CLICKED, nullptr);
+        lv_group_remove_obj(save);  // keys: S
+        lv_obj_align(save, LV_ALIGN_LEFT_MID, 0, 0);
+        dictSave = lv_label_create(save);
+        lv_obj_set_style_text_font(dictSave, &lv_font_montserrat_14, 0);
+        lv_label_set_text(dictSave, LV_SYMBOL_SAVE "  Save");
+        lv_obj_center(dictSave);
+        dictMore = lv_label_create(bottom);
+        lv_obj_set_style_text_font(dictMore, &lv_font_montserrat_14, 0);
+        lv_obj_align(dictMore, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
     lv_obj_update_layout(dictView);
     updateMore();
-    if (!lv_label_get_text(dictMore)[0]) lv_obj_add_flag(dictMore, LV_OBJ_FLAG_HIDDEN);  // all of it fits
     display::requestClean();
 }
 
@@ -1021,7 +1070,7 @@ void onGoto(lv_event_t *) {
     closeMenu();
     page = pageOf((uint64_t)text->len * pct / 100);
     drawPage();
-    book::savePosition(file, pages[page]);
+    savePlace();
     display::requestClean();
 }
 
@@ -1105,7 +1154,7 @@ void showMenu() {
 void onChapter(lv_event_t *e) {
     const uint32_t offset = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     page = pageOf(offset);
-    book::savePosition(file, pages[page]);
+    savePlace();
     showReading();
 }
 
@@ -1323,7 +1372,7 @@ void onDeleted(lv_event_t *) {
     if (menu) lv_obj_del(menu);
     menu = nullptr;
     if (dictView) lv_obj_del(dictView);
-    dictView = dictBody = dictMore = nullptr;
+    dictView = dictBody = dictMore = dictSave = nullptr;
     root = nullptr;
 }
 

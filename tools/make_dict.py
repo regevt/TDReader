@@ -21,6 +21,11 @@ The data is from Wiktionary, via WikDict, under CC BY-SA 4.0
 an adaptation of it and fall under the same licence. They are made for your
 own use: don't publish them without that credit and licence.
 
+The explanations are in English in both files. WikDict explains Dutch words in
+Dutch, so for those the English meaning is taken from the en-nl file (the
+translation looked up the other way round); without one there, only the
+translation is given.
+
 Formats (all text UTF-8; the device reads them in os/dict.cpp):
   .dict  one record per line, sorted by key (bytes):
          key \\t lemmas \\t body
@@ -47,6 +52,7 @@ URL = "https://download.wikdict.com/dictionaries/sqlite/2/{}.sqlite3"
 BLOCK = 32          # records per index entry
 MAX_BODY = 1400     # bytes; longer entries are cut (the dialog pages through them)
 MAX_SENSES = 8      # lines per entry
+MAX_MEANINGS = 2    # nl-en: English explanations per translation
 
 # Folding, the same as dict.cpp: ASCII lower case, U+00C0..U+017F to plain
 # letters, curly apostrophes to '. Other characters are kept as they are.
@@ -233,32 +239,79 @@ def sense_text(sense):
     return clean(re.sub(r"^\s*\d+\.\s*", "", sense or ""))
 
 
-def build(db_path):
+# WikDict's names for a part of speech, where the two languages differ.
+POS = {"adjc": "adjective", "name": "proper_noun", "interj": "interjection", "prep": "preposition",
+       "conj": "conjunction", "num": "numeral", "art": "article"}
+
+
+def read(db_path):
+    """Rows of (lexentry, word, meaning, [translations], score, importance), cleaned."""
     con = sqlite3.connect("file:{}?mode=ro".format(db_path), uri=True)
-    rows = con.execute("SELECT lexentry, written_rep, sense, trans_list, score, importance FROM translation").fetchall()
-    # word -> lexentry -> translations -> (best score, [senses])
-    words = defaultdict(lambda: defaultdict(dict))
-    importance = defaultdict(float)
-    for lexentry, rep, sense, trans, score, imp in rows:
+    for lex, rep, sense, trans, score, imp in con.execute(
+            "SELECT lexentry, written_rep, sense, trans_list, score, importance FROM translation"):
         rep = clean(rep)
-        trans = clean(", ".join(dict.fromkeys(t.strip() for t in (trans or "").split("|") if t.strip())))
-        if not rep or not trans:
-            continue
-        lex = lexentry or ""
-        importance[(rep, lex)] = max(importance[(rep, lex)], imp or 0)
-        best, senses = words[rep][lex].get(trans, (0, []))
-        s = sense_text(sense)
-        if s and s not in senses:
-            senses.append(s)
-        words[rep][lex][trans] = (max(best, score or 0), senses)
+        trans = list(dict.fromkeys(t for t in (clean(t) for t in (trans or "").split("|")) if t))
+        if rep and trans:
+            yield lex or "", rep, sense_text(sense), trans, score or 0, imp or 0
+
+
+def english_meanings(en_nl_path):
+    """(Dutch word, English translation) -> [(score, part of speech, meaning in English)], best first."""
+    out = defaultdict(list)
+    for lex, rep, sense, trans, score, _ in read(en_nl_path):
+        for t in trans if sense else ():
+            out[(t, rep)].append((score, part_of_speech(lex), sense))
+    for senses in out.values():
+        senses.sort(key=lambda s: -s[0])
+    return out
+
+
+def lines_as_given(rows):
+    """One line per set of translations, with their meanings (en-nl: these are in English)."""
+    best, senses = {}, defaultdict(list)
+    for sense, trans, score in rows:
+        t = ", ".join(trans)
+        best[t] = max(best.get(t, 0), score)
+        if sense and sense not in senses[t]:
+            senses[t].append(sense)
+    return ["T" + t + (" — " + "; ".join(senses[t]) if senses[t] else "")
+            for t in sorted(best, key=lambda t: -best[t])]
+
+
+def lines_in_english(word, pos, rows, meanings):
+    """nl-en gives the meanings in Dutch. Instead, each translation gets the
+    English meaning en-nl has for it as a translation of this same word; the
+    translations without one share a line."""
+    explained, plain = [], []
+    done = set()
+    for _, trans, _ in sorted(rows, key=lambda r: -r[2]):
+        for t in trans:
+            if t in done:
+                continue
+            done.add(t)
+            found = [m for _, p, m in meanings.get((word, t), ()) if not pos or not p or p == POS.get(pos, pos)]
+            found = list(dict.fromkeys(found))[:MAX_MEANINGS]
+            if found:
+                explained.append("T" + t + " — " + "; ".join(found))
+            else:
+                plain.append(t)
+    return explained[:MAX_SENSES - 1] + (["T" + ", ".join(plain)] if plain else [])
+
+
+def build(db_path, en_nl_path=None):
+    """Records of one direction; with `en_nl_path` (for nl-en) the meanings are taken from there."""
+    meanings = english_meanings(en_nl_path) if en_nl_path else None
+    words = defaultdict(list)  # (word, lexentry) -> [(meaning, translations, score)]
+    importance = defaultdict(float)
+    for lex, rep, sense, trans, score, imp in read(db_path):
+        words[(rep, lex)].append((sense, trans, score))
+        importance[(rep, lex)] = max(importance[(rep, lex)], imp)
     by_key = defaultdict(list)  # folded key -> [(importance, word, body lines)]
-    for rep, lexes in words.items():
-        for lex, trans in lexes.items():
-            pos = part_of_speech(lex)
-            lines = ["H" + rep + (" (" + pos + ")" if pos else "")]
-            for t, (score, senses) in sorted(trans.items(), key=lambda kv: -kv[1][0])[:MAX_SENSES]:
-                lines.append("T" + t + (" — " + "; ".join(senses) if senses else ""))
-            by_key[fold(rep)].append((importance[(rep, lex)], rep, lines))
+    for (rep, lex), rows in words.items():
+        pos = part_of_speech(lex)
+        lines = lines_in_english(rep, pos, rows, meanings) if meanings is not None else lines_as_given(rows)
+        head = "H" + rep + (" (" + pos + ")" if pos else "")
+        by_key[fold(rep)].append((importance[(rep, lex)], rep, [head] + lines[:MAX_SENSES]))
     records = {}
     for key, entries in by_key.items():
         # The word as written first among same-key words (bank before Bank), then the most important.
@@ -311,7 +364,8 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     for name in ("nl-en", "en-nl"):
         path = fetch(args.work, name)
-        records = build(path)
+        # Dutch words: explained in English, from the other file.
+        records = build(path, fetch(args.work, "en-nl") if name == "nl-en" else None)
         forms = irregular_forms(name[:2], set(records))
         n, size = write(records, forms, args.out, name, "WikDict (Wiktionary), CC BY-SA 4.0")
         print("{}: {} words, {} irregular forms, {:.1f} MB".format(name, n, len(forms), size / 1e6))

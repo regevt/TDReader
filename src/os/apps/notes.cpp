@@ -477,6 +477,33 @@ void onDeleted(lv_event_t *) {
 
 }  // namespace
 
+SaveWord saveWord(String front, String back) {
+    if (!mountFs()) return SaveWord::Failed;
+    for (String *s : {&front, &back}) {  // one line, one tab
+        s->replace('\t', ' ');
+        s->replace('\n', ' ');
+    }
+    const String line = front + "\t" + back + "\n";
+    String start = front + "\t";
+    start.toLowerCase();
+    // The editor holds kMaxNote bytes, so a full note is followed by "Words 2", ...
+    for (int n = 1;; n++) {
+        const String path = pathFor(n == 1 ? String("Words") : "Words " + String(n));
+        String text = SD.exists(path) ? readFile(path, kMaxNote) : String("");
+        const bool newline = text.length() && !text.endsWith("\n");  // edited by hand
+        const size_t size = text.length() + newline + line.length();
+        text.toLowerCase();
+        if (text.startsWith(start) || text.indexOf("\n" + start) >= 0) return SaveWord::Already;
+        if (text.length() && size > kMaxNote) continue;
+        File f = SD.open(path, FILE_APPEND);
+        if (!f) return SaveWord::Failed;
+        const String out = newline ? "\n" + line : line;
+        const bool ok = f.print(out) == out.length();
+        f.close();
+        return ok ? SaveWord::Saved : SaveWord::Failed;
+    }
+}
+
 void buildNotes(lv_obj_t *content) {
     root = content;
     lv_obj_add_event_cb(content, onDeleted, LV_EVENT_DELETE, nullptr);
