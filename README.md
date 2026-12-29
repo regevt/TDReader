@@ -77,6 +77,18 @@ The data comes from [Wiktionary](https://www.wiktionary.org), via WikDict, under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The files the script makes are
 yours to use; if you share them, credit Wiktionary and WikDict and keep that licence.
 
+### On a CrossPoint or CrossDesk reader
+
+The same dictionary works on e-readers with [CrossPoint](https://github.com/crosspoint-reader/crosspoint-reader)
+or [CrossDesk](https://github.com/DumbledoreCalrissian/crossdesk-reader), such as the BOOX Picco:
+
+```bash
+python3 tools/make_dict.py --stardict
+```
+
+1. Copy the `dictionaries` folder (about 32 MB) to the root of the reader's SD card.
+2. Choose `nl-en` or `en-nl` in Settings > Reader > Dictionary. It uses one at a time.
+
 ## Books
 
 Each book is converted once to plain text and cached in `/Books/.cache`, with chapters from the EPUB's table of contents or from "Chapter" lines in TXT files. Pages are laid out with the font's real character widths. 
